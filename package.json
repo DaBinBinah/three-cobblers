@@ -1,0 +1,19 @@
+{
+  "name": "three-cobblers",
+  "version": "1.0.0",
+  "description": "One brain plans and reviews, two local AI CLIs do the work, you make the call.",
+  "license": "MIT",
+  "type": "commonjs",
+  "bin": {
+    "cobblers": "scripts/cli-bridge-cli.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/checkpoint.test.mjs test/flow.test.mjs test/gateway.test.mjs",
+    "self-test": "node scripts/self-test.mjs",
+    "dashboard": "node scripts/cli-bridge-cli.mjs"
+  },
+  "private": true
+}

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "bridge": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/node-bootstrap.cjs",
+        "${PLUGIN_ROOT}/scripts/cli-bridge-mcp.mjs"
+      ]
+    }
+  }
+}

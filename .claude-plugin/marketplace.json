@@ -1,0 +1,14 @@
+{
+  "name": "three-cobblers",
+  "owner": {
+    "name": "Three Cobblers contributors"
+  },
+  "description": "三个臭皮匠",
+  "plugins": [
+    {
+      "name": "three-cobblers",
+      "source": "./",
+      "description": "一个动脑，两个干活，你来拍板。让 Claude 当指挥，把画面活派给 Gemini、代码活派给 DeepSeek（都能换），带一个普通人看得懂的控制台。"
+    }
+  ]
+}

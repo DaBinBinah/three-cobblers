@@ -1,0 +1,24 @@
+{
+  "command": "node",
+  "args": [
+    "../../scripts/node-bootstrap.cjs",
+    "main.mjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "三个臭皮匠",
+  "description": "三个臭皮匠控制台：谁在等你、做成什么样、大家在干嘛；下面是用量、额度、派活记录和日志。",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": true
+  },
+  "ui_config": {
+    "display_name": "三个臭皮匠",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "三个臭皮匠"
+      }
+    ]
+  }
+}
