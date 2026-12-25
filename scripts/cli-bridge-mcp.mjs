@@ -4,16 +4,16 @@ import http from 'node:http';
 import net from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findNodeExecutable, inspectWorkspaceDiff, killProcessTree, SUPPORTED_ENGINES, syncDshHeadlessConfig } from '../lib/adapters.mjs';
+import { detectAllEngines, findNodeExecutable, inspectWorkspaceDiff, killProcessTree, syncDshHeadlessConfig } from '../lib/adapters.mjs';
 import { addAsk, readProjects, saveReport, waitForDecision } from '../lib/console.mjs';
 import { clampMcpWaitMs, createCliBridgeRunner } from '../lib/runner.mjs';
-import { clearFinishedTasks, getTask, isProcessAlive, issueDashboardTicket, readPluginVersion, readState, resolveDataDir, savePlan, writeSettings } from '../lib/store.mjs';
-import { handleMonitorApiRequest, renderHtml } from '../sidecars/monitor/main.mjs';
+import { getTask, isProcessAlive, issueDashboardTicket, projectKey, readPluginVersion, readState, resolveDataDir, savePlan } from '../lib/store.mjs';
+import { BOSSES, findBoss, findWorker, listWorkers, needWorker } from '../lib/crew.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
 const MONITOR_SCRIPT = join(PLUGIN_ROOT, 'sidecars', 'monitor', 'main.mjs');
-const WEB_LAUNCHER_SCRIPT = join(PLUGIN_ROOT, 'scripts', 'web-mcp-launcher.mjs');
+
 let CURRENT_MONITOR_MTIME_MS = 0;
 try {
   CURRENT_MONITOR_MTIME_MS = Math.round(statSync(MONITOR_SCRIPT).mtimeMs);
@@ -220,12 +220,10 @@ export function isMonitorHealthCurrent(
 
 export async function ensureStandaloneDashboardUrl(
   dataDir,
-  { autoSpawn = false, startWebMcp = false, openBrowser = false, issueTicket = true } = {}
+  { autoSpawn = false, openBrowser = false, issueTicket = true } = {}
 ) {
   const port = Number(process.env.THREE_COBBLERS_PORT || 3899) || 3899;
-  const proxyPort = Number(process.env.THREE_COBBLERS_WEB_PORT || 3016) || 3016;
   let alive = await probeLocalPort(port);
-  let proxyAlive = startWebMcp ? await probeLocalPort(proxyPort) : true;
   if (alive && (autoSpawn || openBrowser)) {
     const health = await probeMonitorHealth(port);
     if (!isMonitorHealthCurrent(health)) {
@@ -238,27 +236,16 @@ export async function ensureStandaloneDashboardUrl(
             && st.tasks.some(t => t && (t.status === 'running' || t.status === 'retrying'));
         } catch {}
       }
-      let webProxyActive = false;
-      if (!forcePreTicketRecycle) {
-        try {
-          const wbFile = join(dataDir, 'web-bridge.json');
-          if (existsSync(wbFile)) {
-            const wb = JSON.parse(readFileSync(wbFile, 'utf8'));
-            const pxPid = Number(wb?.proxyPid || wb?.pid || 0);
-            if (pxPid > 0 && isProcessAlive(pxPid)) webProxyActive = true;
-          }
-        } catch {}
-      }
-      // Auto-recycle stale monitor daemon on upgrade (safely skipped while workers or Web MCP SSE proxy are active)
-      if (forcePreTicketRecycle || (!hasActiveTasks && !webProxyActive)) {
+      // Auto-recycle stale monitor daemon on upgrade (skipped while workers are active)
+      if (forcePreTicketRecycle || !hasActiveTasks) {
         try {
           const candidatePids = new Set();
-          for (const stateName of ['web-bridge.json', 'standalone-monitor.json']) {
+          for (const stateName of ['standalone-monitor.json']) {
             const sf = join(dataDir, stateName);
             if (!existsSync(sf)) continue;
             try {
               const prev = JSON.parse(readFileSync(sf, 'utf8'));
-              for (const p of [Number(prev?.pid), Number(prev?.proxyPid), Number(prev?.launcherPid)]) {
+              for (const p of [Number(prev?.pid)]) {
                 if (p > 0 && p !== process.pid && isProcessAlive(p)) candidatePids.add(p);
               }
             } catch {}
@@ -277,7 +264,6 @@ export async function ensureStandaloneDashboardUrl(
               await new Promise(r => setTimeout(r, 100));
               if (!(await probeLocalPort(port))) {
                 alive = false;
-                proxyAlive = startWebMcp ? await probeLocalPort(proxyPort) : true;
                 break;
               }
             }
@@ -286,14 +272,10 @@ export async function ensureStandaloneDashboardUrl(
       }
     }
   }
-  if ((autoSpawn || openBrowser) && (!alive || (startWebMcp && !proxyAlive))) {
+  if ((autoSpawn || openBrowser) && !alive) {
     try {
       const nodeInfo = findNodeExecutable();
-      if (startWebMcp && !proxyAlive) {
-        await spawnDetachedDaemon(nodeInfo.command, [WEB_LAUNCHER_SCRIPT, '--use-saved'], { cwd: PLUGIN_ROOT, dataDir, extraEnv: nodeInfo.extraEnv });
-      } else {
-        await spawnDetachedDaemon(nodeInfo.command, [MONITOR_SCRIPT, '--port', String(port)], { cwd: PLUGIN_ROOT, dataDir, extraEnv: nodeInfo.extraEnv });
-      }
+      await spawnDetachedDaemon(nodeInfo.command, [MONITOR_SCRIPT, '--port', String(port)], { cwd: PLUGIN_ROOT, dataDir, extraEnv: nodeInfo.extraEnv });
       if (!alive) {
         for (let i = 0; i < 80; i++) {
           await new Promise(r => setTimeout(r, 100));
@@ -324,283 +306,81 @@ export const SERVER_INFO = {
   version: readPluginVersion(PLUGIN_ROOT)
 };
 
-export const APP_RESOURCE_URI = 'ui://cobblers/app.html';
-
-export const MCP_APP_TOOLS = [
-  {
-    name: 'cobblers_dashboard',
-    title: '三个臭皮匠',
-    description: '打开三个臭皮匠 可视化控制台（支持 VS Code 插件分栏/对话内嵌 MCP App 与 Antigravity 左侧栏全屏控制台，并自动确保独立网页控制台可用；若传入 openBrowser: true，还会直接在系统浏览器弹出全屏面板）。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        openBrowser: {
-          type: 'boolean',
-          description: 'Optional: also pop open the full-screen standalone dashboard (http://127.0.0.1:3899) in the system default browser.'
-        }
-      },
-      additionalProperties: false
-    },
-    _meta: {
-      ui: {
-        resourceUri: APP_RESOURCE_URI
-      },
-      'com.google.antigravity/ui': {
-        entrypoints: [
-          { type: 'aux_pane', title: '三个臭皮匠控制台' },
-          { type: 'global', title: '三个臭皮匠' }
-        ]
-      }
-    }
-  },
-  {
-    name: 'cobblers_app_api',
-    title: 'Three Cobblers App RPC',
-    description: 'Internal RPC bridge for the Three Cobblers MCP App UI.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        route: { type: 'string' },
-        body: { type: 'object' }
-      },
-      required: ['route'],
-      additionalProperties: false
-    },
-    _meta: {
-      ui: {
-        visibility: ['app']
-      }
-    }
-  }
-];
+const text = description => ({ type: 'string', description });
+const cwdArg = text('项目文件夹的绝对路径。');
 
 export const TOOLS = [
   {
     name: 'cli_list_engines',
-    description: 'Detect locally installed native coding-agent CLIs (dsh / pi / codex / claude / opencode / gemini / agy / acp), report versions, active model routes, DSH headless config readiness, cumulative today/allTime token & cost stats, and active/recent CLI worker tasks. Active tasks carry stillRunning: true and can be awaited with cli_worker_run({ taskId, waitOnly: true }).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        forceProbe: {
-          type: 'boolean',
-          description: 'Bypass the 30s binary detection cache and re-probe PATH.'
-        }
-      },
-      additionalProperties: false
-    }
+    description: '看这台电脑上谁能干活（workers）、各项目的分工、用量、正在做和最近做完的活。开工前先调一次，好让用户挑人。',
+    inputSchema: { type: 'object', properties: { forceProbe: { type: 'boolean', description: '重新检测装了哪些程序。' } }, additionalProperties: false }
   },
   {
     name: 'cli_worker_run',
-    description: 'Delegate a local coding, debugging, refactoring, review, or testing task to a native coding-agent CLI (defaults to DeepSeek Harness `dsh`; also supports `agy` (Google Antigravity CLI), `pi`, `codex`, `claude`, `opencode`, `gemini`, and universal `acp` for Kimi/Qwen/CodeBuddy/MiniMax/custom ACP agents). Supports background decoupled execution (waitMs/async/waitOnly), native session resume via sessionId, read-only cross-model review (`preset: "review"`), and live progress telemetry in the 三个臭皮匠 side pane.',
+    description: '把活派给这个项目指定的人（用 cobblers_plan 定），也用来返工和等结果。项目还没指定人时会返回 need-worker 和 choices，先问用户再派。返回 stillRunning: true 就用 { taskId, waitOnly: true } 接着等，不要重发。',
     inputSchema: {
       type: 'object',
       properties: {
-        engine: {
-          type: 'string',
-          enum: [...SUPPORTED_ENGINES],
-          description: 'Target local CLI engine: dsh (DeepSeek Harness, default), pi, codex, claude, opencode, gemini, agy (Antigravity CLI), or acp (Universal ACP). Omit to use tier or configured defaultEngine.'
-        },
-        tier: {
-          type: 'string',
-          enum: ['fast', 'heavy', 'look'],
-          description: 'Optional smart-routing slot when engine is omitted: "look" (visuals, images, styling, animation -> lookEngine, Gemini by default), "fast" (simple/boilerplate/CRUD/unit-tests/lint-fixes -> fastEngine) or "heavy" (multi-file feature/refactor/test-fix loop -> heavyEngine).'
-        },
-        preset: {
-          type: 'string',
-          enum: ['', 'default', 'review'],
-          description: 'Optional task preset: "review" forces read-only permission, attaches current workspace diff (including untracked files), and applies structured high/medium/low code-review rubric.'
-        },
-        prompt: {
-          type: 'string',
-          description: 'Clear engineering task instructions for the CLI worker. Required unless waitOnly is true or preset is "review".'
-        },
-        cwd: {
-          type: 'string',
-          description: 'Absolute project workspace directory. Always pass on launch or resume.'
-        },
-        role: {
-          type: 'string',
-          description: 'Short 2-8 word task title shown in the 三个臭皮匠 monitor panel.'
-        },
-        permission: {
-          type: 'string',
-          enum: ['read-only', 'workspace-write', 'full-access'],
-          description: 'Permission mode (defaults to configured defaultPermission, initially workspace-write).'
-        },
-        allowReadOnlyDowngrade: {
-          type: 'boolean',
-          description: 'Optional: when true, explicitly allow engines without hard OS/CLI read-only enforcement to run with prompt-level + post-run workspace snapshot guardrails instead of rejecting.'
-        },
-        model: {
-          type: 'string',
-          description: 'Optional model override for ANY engine (including dsh via --patch, e.g. "wb::cn:glm-5.3" or "cn:glm-5.3", plus pi/codex/claude/opencode/gemini). Omit to use the user-configured per-engine model in 三个臭皮匠.'
-        },
-        reasoningEffort: {
-          type: 'string',
-          enum: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
-          description: 'Optional reasoning effort override for DSH (automatically clamped/mapped to model-supported levels).'
-        },
-        sessionId: {
-          type: 'string',
-          description: 'Native CLI session ID from a previous run to resume that conversation with full history.'
-        },
-        taskId: {
-          type: 'string',
-          description: 'Existing taskId (or sessionId) to wait on when waitOnly is true.'
-        },
-        waitOnly: {
-          type: 'boolean',
-          description: 'When true with taskId (or sessionId), wait for an already-running background task or fetch its final result without starting a new run.'
-        },
-        waitMs: {
-          type: 'integer',
-          description: 'Per-call wait time in milliseconds (default 150000 in IDE stdio MCP / 20000 in Web MCP mode; IDE MCP calls are capped at 165000 to stay below the 180s client tool-call deadline). Use 0 for immediate async launch or status check.'
-        },
-        async: {
-          type: 'boolean',
-          description: 'When true, launch immediately in the background (waitMs: 0) for parallel fan-out.'
-        },
-        timeoutMs: {
-          type: 'integer',
-          description: 'Total background worker execution ceiling in milliseconds (default follows settings.defaultTimeoutMs, initially 3600000 = 60 min; max 14400000 = 4 hours).'
-        },
-        parentConversationId: {
-          type: 'string',
-          description: 'Optional owning Antigravity conversation ID.'
-        },
-        verify: {
-          type: 'string',
-          description: 'Acceptance command the TOOL itself runs in cwd after the worker finishes (e.g. "npm test"). The worker\'s own claim is ignored: ok is true only if this command exits 0. Reused automatically on later runs of the same sessionId; pass "" to drop it. Always set it when the project has tests or a build.'
-        },
-        verifyTimeoutMs: {
-          type: 'integer',
-          description: 'Time limit for the verify command (default 300000, max 1800000).'
-        },
-        idempotencyKey: {
-          type: 'string',
-          description: 'Optional client-supplied idempotency key (up to 128 chars) to deduplicate retried in-flight worker requests.'
-        }
+        cwd: cwdArg,
+        prompt: text('任务说明。长内容写进项目里的任务书文件，这里只写先读哪个文件、做哪一批、汇报几行。'),
+        role: text('这个活的名字，用户看得见，写大白话，2 到 8 个字。'),
+        verify: text('验收命令，例如 "npm test"。做完后由工具自己跑，退出码为 0 才算完成。同一会话返工时自动沿用；传 "" 取消。有测试或构建命令就一定要带。'),
+        sessionId: text('退回返工、回答问题时，带上原来的会话编号，会自动派给原来那个人。换新一批就不要带。'),
+        image: { type: 'boolean', description: '要生成图片时设为 true，会派给负责做图的谷歌 AI。' },
+        worker: text('只有用户点名要临时换人时才填，例如 "agy"、"dsh"、"hy4"。平时不填。'),
+        preset: { type: 'string', enum: ['', 'review'], description: '"review"：只看不改，审查当前改动。' },
+        permission: { type: 'string', enum: ['read-only', 'workspace-write', 'full-access'], description: '默认 workspace-write，只能改项目文件夹。full-access 能改整台电脑，用户明确同意才用。' },
+        reasoningEffort: { type: 'string', enum: ['off', 'low', 'medium', 'high', 'xhigh', 'max'], description: '思考档位，只对 dsh 有效。' },
+        taskId: text('waitOnly 时要等的任务编号。'),
+        waitOnly: { type: 'boolean', description: '只等结果，不派新活。' },
+        waitMs: { type: 'integer', description: '这次最多等多少毫秒，默认 150000，上限 165000；0 是派完就走。' },
+        async: { type: 'boolean', description: '派完就走，不等。' },
+        timeoutMs: { type: 'integer', description: '整个活的时间上限，默认 60 分钟，最多 4 小时。' },
+        verifyTimeoutMs: { type: 'integer', description: '验收命令的时间上限，默认 5 分钟，最多 30 分钟。' },
+        parentConversationId: text('可选：老板自己的对话编号。'),
+        idempotencyKey: text('可选：防止同一个活重复派出去。')
       },
       additionalProperties: false
     }
   },
   {
     name: 'cli_worker_stop',
-    description: 'Stop a running CLI worker process cleanly by taskId or sessionId.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        taskId: {
-          type: 'string',
-          description: 'Task ID or native session ID to terminate.'
-        }
-      },
-      required: ['taskId'],
-      additionalProperties: false
-    }
+    description: '让正在干的活停下。',
+    inputSchema: { type: 'object', properties: { taskId: text('任务编号或会话编号。') }, required: ['taskId'], additionalProperties: false }
   },
   {
     name: 'cli_sync_dsh_config',
-    description: 'Sync provider routes and default model from ~/.dsh/profiles/desktop (or web) into ~/.dsh/profiles/headless/cordis.patch.yml without exposing secret keys, or update 三个臭皮匠 settings (defaultEngine, routingMode, fastEngine, heavyEngine, engineModels, dshReasoningEffort).',
+    description: '把 dsh 网页版或桌面版里配好的模型同步给后台用。换过模型、或者 dsh 报没配置模型时调用。不会显示密钥。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    name: 'cli_workspace_diff',
+    description: '看项目里改了什么，包括新建的文件。只读。',
     inputSchema: {
       type: 'object',
-      properties: {
-        defaultEngine: {
-          type: 'string',
-          enum: [...SUPPORTED_ENGINES],
-          description: 'Optional: persist the preferred default CLI engine.'
-        },
-        routingMode: {
-          type: 'string',
-          enum: ['smart', 'delegate', 'manual'],
-          description: 'Optional: collaboration routing mode ("smart" = Orchestrator triage, "delegate" = delegate all coding, "manual" = only when asked).'
-        },
-        autoEscalate: {
-          type: 'boolean',
-          description: 'Optional: enable/disable Orchestrator automatic hand-back ([ESCALATE_TO_MAIN]) when local CLI hits a blocker.'
-        },
-        fastEngine: {
-          type: 'string',
-          enum: ['', ...SUPPORTED_ENGINES],
-          description: 'Optional: engine assigned to tier="fast" in smart mode ("" follows defaultEngine).'
-        },
-        fastModel: {
-          type: 'string',
-          description: 'Optional: custom model override for tier="fast" ("" follows the slot engine default).'
-        },
-        heavyEngine: {
-          type: 'string',
-          enum: ['', ...SUPPORTED_ENGINES],
-          description: 'Optional: engine assigned to tier="heavy" in smart mode ("" follows defaultEngine).'
-        },
-        lookEngine: {
-          type: 'string',
-          enum: ['', ...SUPPORTED_ENGINES],
-          description: 'Optional: engine for tier="look" (visuals and images).'
-        },
-        lookModel: { type: 'string', description: 'Optional: model for tier="look".' },
-        heavyModel: {
-          type: 'string',
-          description: 'Optional: custom model override for tier="heavy" ("" follows the slot engine default).'
-        },
-        engineModels: {
-          type: 'object',
-          description: 'Optional: per-engine default model map, e.g. { "dsh": "wb::cn:glm-5.3", "codex": "gpt-5.6-sol" }. Empty string resets an engine to native default.'
-        },
-        dshReasoningEffort: {
-          type: 'string',
-          enum: ['', 'off', 'low', 'medium', 'high', 'xhigh', 'max'],
-          description: 'Optional: default reasoning effort for DSH ("" follows profile config; automatically clamped to model-supported levels).'
-        },
-        defaultTimeoutMs: {
-          type: 'integer',
-          description: 'Optional: default worker execution timeout ceiling in ms (default 3600000 = 60 min; max 14400000 = 4 hours).'
-        },
-        clearHistory: {
-          type: 'boolean',
-          description: 'Optional: clear finished task history from the monitor panel.'
-        },
-        syncDsh: {
-          type: 'boolean',
-          description: 'Optional: force syncing ~/.dsh/profiles/desktop (or web) into headless even when combined with settings updates. Defaults to true when no other option is specified.'
-        }
-      },
+      properties: { cwd: cwdArg, file: text('只看这一个文件。'), maxChars: { type: 'integer', description: '最多返回多少字符，默认 24000，最多 48000。' } },
+      required: ['cwd'],
       additionalProperties: false
     }
   },
   {
-    name: 'cli_workspace_diff',
-    description: 'Fast read-only Git review tool returning branch, git status --short, diff --stat, unified git diff, and direct child subRepos status for reviewing CLI worker changes (ideal for Web AI / main-model final diff acceptance without extra LLM turns).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        cwd: {
-          type: 'string',
-          description: 'Absolute path to the Git workspace directory.'
-        },
-        file: {
-          type: 'string',
-          description: 'Optional relative file path to scope the diff to a single file.'
-        },
-        maxChars: {
-          type: 'integer',
-          description: 'Optional maximum diff characters to return (default 24000, max 48000).'
-        }
-      },
-      required: ['cwd'],
-      additionalProperties: false
-    }
+    name: 'cobblers_dashboard',
+    description: '打开控制台，返回登录链接。用户想看进度、想拍板时用。',
+    inputSchema: { type: 'object', properties: { openBrowser: { type: 'boolean', description: '直接在用户的浏览器里打开。' } }, additionalProperties: false }
   }
 ];
 
 TOOLS.push(
   {
     name: 'cobblers_plan',
-    description: '登记项目：名字、目标、类型、分几批、现在第几批。用户会在控制台里看到，所以要写大白话。开工前调一次，每进入新的一批再调一次（只传 cwd 和 current）。',
+    description: '登记项目：谁来干活、名字、目标、分几批、现在第几批。用户会在控制台里看到，所以要写大白话。开工前调一次，每进入新的一批再调一次（只传 cwd 和 current）。谁来干活由用户指定：用户没说就先问，不要替用户决定。',
     inputSchema: {
       type: 'object',
       properties: {
         cwd: { type: 'string', description: '项目文件夹的绝对路径。' },
+        worker: text('谁来干活，用户指定的。写用户的说法就行：谷歌 AI、DeepSeek、Hy4，或 cli_list_engines 里的 id。'),
+        artist: text('谁来生成图片。默认是谷歌 AI，一般不用填。'),
+        boss: text('谁当老板：claude（默认）或 antigravity。不填就是你自己。'),
         name: { type: 'string', description: '项目名，8 个字以内最好。' },
         goal: { type: 'string', description: '一句话目标，用户的原话最好。' },
         kind: { type: 'string', description: '做网页 / 写程序 / 写文章 / 整理数据 / 其他。' },
@@ -649,10 +429,7 @@ TOOLS.push(
   }
 );
 
-/** 网页版大模型能用的工具；改设置、开面板这些只留给本机 */
-export const WEB_TOOLS = Object.freeze(['cli_list_engines', 'cli_worker_run', 'cli_worker_stop', 'cli_workspace_diff', 'cobblers_plan', 'cobblers_review', 'cobblers_ask']);
-
-const brainLabel = name => (/claude/i.test(name) ? 'Claude' : /gemini|antigravity/i.test(name) ? 'Gemini' : /codex/i.test(name) ? 'Codex' : /cursor/i.test(name) ? 'Cursor' : name || '指挥');
+const brainLabel = name => (/claude/i.test(name) ? 'Claude' : /gemini|antigravity/i.test(name) ? '反重力' : /codex/i.test(name) ? 'Codex' : /cursor/i.test(name) ? 'Cursor' : name || '老板');
 
 const MAX_MCP_FINAL_TEXT = 48_000;
 const MAX_LIST_PREVIEW_TEXT = 280;
@@ -766,15 +543,11 @@ function makeToolResult(payload, isError = false) {
 export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj => sendJson(obj, false) } = {}) {
   const runner = createCliBridgeRunner({ dataDir });
   let brain = '';
-  const webMode = () => process.env.THREE_COBBLERS_WEB_MODE === '1';
 
   async function handleToolCall(name, args = {}) {
-    if (webMode() && !WEB_TOOLS.includes(name)) {
-      return makeToolResult({ ok: false, code: 'web-blocked', error: '网页版大模型不能用这个工具。改设置请到本机控制台。' }, true);
-    }
     if (name === 'cli_list_engines') {
       const res = runner.listStatus({ forceProbe: Boolean(args.forceProbe) });
-      return makeToolResult(res, false);
+      return makeToolResult({ ...res, workers: listWorkers(res.engines).slice(0, 40), projects: Object.values(readProjects(dataDir).projects).filter(p => !p.hiddenAt).slice(-12).map(({ cwd, name, boss, worker, artist, current }) => ({ cwd, name, boss, worker, artist, current })) }, false);
     }
     if (name === 'cli_worker_run') {
       const safeWaitMs = clampMcpWaitMs(args.waitMs);
@@ -791,26 +564,8 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
       return makeToolResult(res, !res.ok);
     }
     if (name === 'cli_sync_dsh_config') {
-      const out = { ok: true };
-      const settingsPatch = {};
-      for (const k of ['defaultEngine', 'defaultTimeoutMs', 'routingMode', 'autoEscalate', 'fastEngine', 'fastModel', 'heavyEngine', 'heavyModel', 'lookEngine', 'lookModel', 'engineModels', 'dshReasoningEffort']) {
-        if (args[k] !== undefined) settingsPatch[k] = args[k];
-      }
-      const hasSettingsPatch = Object.keys(settingsPatch).length > 0;
-      if (hasSettingsPatch) {
-        out.settings = writeSettings(settingsPatch, dataDir);
-      }
-      if (args.clearHistory) {
-        out.remainingRunning = clearFinishedTasks(dataDir);
-      }
-      const shouldSyncDsh = args.syncDsh === true || (args.syncDsh !== false && !hasSettingsPatch && !args.clearHistory);
-      if (shouldSyncDsh) {
-        out.dshSync = syncDshHeadlessConfig();
-        if (!out.dshSync.ok) {
-          out.ok = false;
-        }
-      }
-      return makeToolResult(out, !out.ok);
+      const res = syncDshHeadlessConfig();
+      return makeToolResult(res, !res.ok);
     }
     if (name === 'cli_workspace_diff') {
       const res = inspectWorkspaceDiff({
@@ -822,7 +577,20 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
     }
     if (name === 'cobblers_plan') {
       if (!args.cwd || !existsSync(args.cwd)) return makeToolResult({ ok: false, code: 'invalid-cwd', error: 'cwd 必须是存在的项目文件夹' }, true);
-      return makeToolResult({ ok: true, plan: savePlan(args, dataDir) });
+      const engines = detectAllEngines();
+      const crew = {};
+      for (const k of ['worker', 'artist']) {
+        if (args[k] === undefined || args[k] === '') continue;
+        const hit = findWorker(args[k], engines);
+        if (!hit) return makeToolResult(needWorker(engines, args[k]), true);
+        if (k === 'artist' && !hit.image) return makeToolResult({ ok: false, code: 'no-image-worker', error: `${hit.label}不会生成图片，做图请选谷歌 AI。` }, true);
+        crew[k] = hit.id;
+      }
+      const before = readProjects(dataDir).projects[projectKey(args.cwd)];
+      const boss = args.boss ? findBoss(args.boss) : before?.boss || findBoss(brain) || 'claude';
+      if (!boss) return makeToolResult({ ok: false, code: 'bad-boss', error: `老板只能是：${Object.values(BOSSES).join('、')}` }, true);
+      const plan = savePlan({ ...args, ...crew, boss }, dataDir);
+      return makeToolResult(plan.worker ? { ok: true, plan } : { ...needWorker(engines), ok: true, plan });
     }
     if (name === 'cobblers_review') {
       const saved = args.headline || args.detail || args.images || args.checks ? saveReport(args, dataDir) : { ok: true, taskId: args.taskId };
@@ -851,44 +619,13 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
         : { ok: true, askId: id, answered: false, hint: '用户还没回答。用同一个 askId 加 waitMs 继续等，不要自己替用户决定。' });
     }
     if (name === 'cobblers_dashboard') {
-      const snap = await handleMonitorApiRequest({
-        route: '/api/status',
-        body: {},
-        runner,
-        dataDir
-      });
       const isDefaultDataDir = dataDir === resolveDataDir('');
       const standalone = await ensureStandaloneDashboardUrl(dataDir, {
         autoSpawn: isDefaultDataDir,
-        startWebMcp: false,
         openBrowser: Boolean(args?.openBrowser)
       });
-      let linkNote = '';
-      if (standalone.opened && standalone.url) {
-        linkNote = `（已在系统浏览器自动弹出独立控制台：[三个臭皮匠独立控制台](${standalone.url})）`;
-      } else if (!standalone.opened && standalone.ticketUrl) {
-        linkNote = `（也可在浏览器全屏打开：[三个臭皮匠独立控制台（90秒一次性登录链接）](${standalone.ticketUrl})）`;
-      } else if (standalone.url) {
-        linkNote = `（也可在浏览器全屏打开：[三个臭皮匠独立控制台](${standalone.url})）`;
-      }
-      return {
-        content: [{ type: 'text', text: `三个臭皮匠 控制台已打开${linkNote}。请直接把上述 http://127.0.0.1 独立控制台链接一并贴给用户方便点击（切勿输出在 VS Code 插件中不可点击的 sidecar:// 链接）。` }],
-        structuredContent: snap.data,
-        isError: false
-      };
-    }
-    if (name === 'cobblers_app_api') {
-      const apiRes = await handleMonitorApiRequest({
-        route: args?.route || '/api/status',
-        body: args?.body && typeof args.body === 'object' ? args.body : {},
-        runner,
-        dataDir
-      });
-      return {
-        content: [{ type: 'text', text: JSON.stringify({ status: apiRes.status, ok: apiRes.data?.ok !== false }) }],
-        structuredContent: apiRes,
-        isError: false
-      };
+      if (!standalone.alive) return makeToolResult({ ok: false, code: 'dashboard-failed', error: '控制台没能启动。请用户在终端运行 cobblers 看报错。' }, true);
+      return makeToolResult(standalone.opened ? { ok: true, opened: true, url: standalone.url } : { ok: true, opened: false, url: standalone.ticketUrl || standalone.url, hint: '把这个链接发给用户点开，90 秒内有效，只能用一次。' });
     }
     return makeToolResult({ ok: false, error: `Unknown tool: ${name}` }, true);
   }
@@ -914,7 +651,7 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
           id,
           result: {
             protocolVersion: clientProto,
-            capabilities: { tools: {}, resources: {} },
+            capabilities: { tools: {} },
             serverInfo: SERVER_INFO
           }
         });
@@ -928,74 +665,7 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
     }
 
     if (method === 'tools/list') {
-      const isWebMode = process.env.THREE_COBBLERS_WEB_MODE === '1';
-      const WEB_COMPACT_DESC = {
-        cli_list_engines: '查询本地 CLI 引擎状态、协作策略与运行中任务。',
-        cli_worker_run: '派发或等待本地 CLI 编码/测试任务（同一需求固定同一 engine 并复用 sessionId；stillRunning: true 时用 { taskId, waitOnly: true } 等待；needsInput: true 时带原 sessionId 回复澄清问题续跑；escalated: true 时由你亲自接管）。',
-        cli_worker_stop: '按 taskId 中止本地 CLI 任务。',
-        cli_sync_dsh_config: '同步 DSH 配置或更新三个臭皮匠引擎/模型设置。',
-        cli_workspace_diff: '查看工作区 git diff 或最近修改文件以验收代码。'
-      };
-      const listedTools = isWebMode
-        ? TOOLS.filter(t => WEB_TOOLS.includes(t.name)).map(t => ({ ...t, description: WEB_COMPACT_DESC[t.name] || t.description }))
-        : [...TOOLS, ...MCP_APP_TOOLS];
-      if (hasId) send({ jsonrpc: '2.0', id, result: { tools: listedTools } });
-      return;
-    }
-
-    if (method === 'resources/list') {
-      const isWebMode = process.env.THREE_COBBLERS_WEB_MODE === '1';
-      const resources = isWebMode
-        ? []
-        : [
-            {
-              uri: APP_RESOURCE_URI,
-              name: '三个臭皮匠',
-              description: '三个臭皮匠 全屏控制台（本地 CLI 任务监控、全量模型选择、工作区挂载与 Token 缓存统计看板）',
-              mimeType: 'text/html;profile=mcp-app',
-              _meta: {
-                ui: {
-                  prefersBorder: false
-                }
-              }
-            }
-          ];
-      if (hasId) send({ jsonrpc: '2.0', id, result: { resources } });
-      return;
-    }
-
-    if (method === 'resources/read') {
-      const reqUri = String(msg.params?.uri || '').trim();
-      if (reqUri !== APP_RESOURCE_URI) {
-        if (hasId) {
-          send({
-            jsonrpc: '2.0',
-            id,
-            error: { code: -32602, message: `Resource not found: ${reqUri}` }
-          });
-        }
-        return;
-      }
-      if (hasId) {
-        send({
-          jsonrpc: '2.0',
-          id,
-          result: {
-            contents: [
-              {
-                uri: APP_RESOURCE_URI,
-                mimeType: 'text/html;profile=mcp-app',
-                text: renderHtml({ mcpApp: true }),
-                _meta: {
-                  ui: {
-                    prefersBorder: false
-                  }
-                }
-              }
-            ]
-          }
-        });
-      }
+      if (hasId) send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
       return;
     }
 

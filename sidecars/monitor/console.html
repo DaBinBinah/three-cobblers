@@ -126,28 +126,27 @@ header a{color:inherit}.set input[type=text],.set select{max-width:52%}
 </style></head><body>
 <div id="off" role="alert" hidden></div>
 <div class="top band"><div class="wrap">
-<header><b>三个臭皮匠</b><span id="ver"></span><span><a href="/pro" id="prolink">完整数据面板</a></span></header>
+<header><b>三个臭皮匠</b><span id="ver"></span></header>
 <div class="tabs" id="tabs" role="group" aria-label="选择项目"></div>
 <h1 id="h">正在打开…</h1><p class="sub" id="sub"></p>
 <div id="live" hidden><div class="main" id="mg"><div class="col" id="asks" aria-live="polite"></div><div class="col ok-area" id="rev"></div></div>
 <div class="team" id="team"></div></div>
 <div id="make" class="main ok-area" hidden><div class="card"><label for="nx"><b>用一句话说你要什么</b></label><textarea id="nx" placeholder="比如：帮我做一个活动报名页，手机上也能用"></textarea>
 <p style="margin:16px 0 0"><label for="nd"><b>放在哪个文件夹</b></label></p><div class="row"><input type="text" id="nd" placeholder="完整路径" autocomplete="off" spellcheck="false"><button data-a="pick">选文件夹</button></div>
-<p style="margin:16px 0 8px"><b>属于哪一类</b></p><div class="f" id="kinds"></div><div class="acts"><button class="go" data-a="copy">复制，发给指挥</button><button data-a="direct">小活，直接派</button></div>
-<p style="margin-top:12px;color:var(--mute);font-size:15px">复制后，粘贴到 Claude Code（或 Antigravity、Cursor）里发出去，它会拆任务、派活、验收。改几行字这种小活，可以直接派。</p></div>
+<p style="margin:16px 0 8px"><b>属于哪一类</b></p><div class="f" id="kinds"></div><div class="set" id="crew" style="margin-top:14px;grid-template-columns:minmax(0,1fr)"></div><div class="acts"><button class="go" data-a="copy">复制，发给老板</button><button data-a="direct">小活，直接派</button></div>
+<p style="margin-top:12px;color:var(--mute);font-size:15px">复制后，粘贴到老板的窗口里发出去，它会拆任务、派活、验收，最难的部分自己做。改几行字这种小活，可以直接派。</p></div>
 <div class="card"><h2>会这样分工</h2><ul class="plan" id="plan"></ul><div id="need"></div></div></div>
 </div></div>
 <div id="pro" hidden><nav class="nav band"><div class="wrap scroll"><a href="#usage">用量</a><a href="#quota">额度</a><a href="#jobs">派活记录</a><a href="#log">实时日志</a><a href="#roles">分工设置</a></div></nav>
 <div class="band"><div class="wrap">
-<section id="usage"><h2>这个项目用了多少</h2><p class="lead">Token 就是 AI 读写文字的计量单位。指挥最贵，所以只让它拆任务和验收，体力活交给另外两个。</p>
+<section id="usage"><h2>这个项目用了多少</h2><p class="lead">Token 就是 AI 读写文字的计量单位。老板最贵，所以只让它拆任务、做最难的部分和验收，其余交给便宜的 AI。</p>
 <div class="figs" id="figs"></div><div class="leg" id="leg"></div><div id="bars"></div>
 <table class="stack" style="margin-top:26px"><thead><tr><th>AI</th><th>次数</th><th>新输入</th><th>读缓存</th><th>输出</th><th>缓存命中率</th><th>合计</th></tr></thead><tbody id="ut"></tbody></table><p class="lead" id="unote" style="margin:14px 0 0"></p></section>
 <section id="quota"><h2>剩余额度</h2><p class="lead">所有项目共用。只显示真的查到的，查不到就说查不到。</p><div id="qs"></div></section>
 <section id="jobs"><h2>派活记录</h2><p class="lead">每次派出去的活都记在这里。点任务名，能看它改了哪些文件、哪几行。</p><div class="f" id="flt"></div>
 <table class="stack"><thead><tr><th>任务</th><th>谁做的</th><th>用时</th><th>Token</th><th>改动</th><th>会话</th><th>结果</th></tr></thead><tbody id="jt"></tbody></table></section>
 <section id="log"><h2>实时日志</h2><p class="lead">AI 每一步实际执行的命令和文件操作。</p><div class="log mono" id="lg" tabindex="0" role="log" aria-label="实时日志"></div></section>
-<section id="roles"><h2>分工设置</h2><p class="lead">谁来干活，都可以换。改完马上生效，对所有项目有效。</p><div class="set" id="st"></div>
-<h3 style="margin-top:34px;font-size:19px">给网页版 AI 用</h3><p class="lead" style="margin-bottom:12px">让浏览器里的 ChatGPT、Gemini 网页版也能指挥本机的活。默认关闭；打开后只能碰你选的这个文件夹。</p><div id="wb"></div></section>
+<section id="roles"><h2>分工设置</h2><p class="lead">这个项目谁当老板、谁来干活，随时可以换。换人从下一个活开始算。</p><div class="set" id="who"></div><h3 style="margin-top:34px;font-size:19px">所有项目通用</h3><div class="set" id="st"></div></section>
 <footer>三个臭皮匠，MIT 开源。所有数据都在你自己的电脑上。</footer>
 </div></div></div>
 <dialog id="dlg" aria-labelledby="dt"><h2 id="dt"></h2><div id="db"></div><div class="acts"><button data-a="close">关闭</button></div></dialog>
@@ -166,16 +165,17 @@ const hue=e=>({dsh:'deepseek',agy:'gemini',gemini:'gemini',claude:'claude',boss:
 const num=n=>n>=1e8?(n/1e8).toFixed(2)+' 亿':n>=1e4?(n/1e4).toFixed(n>=1e6?0:1)+' 万':String(n||0);
 const dur=ms=>{const s=Math.round(ms/1000);return s<60?s+' 秒':s<3600?Math.round(s/60)+' 分钟':(s/3600).toFixed(1)+' 小时'};
 const clock=t=>{const d=new Date(t);return d.toTimeString().slice(0,8)};
-const brainName=n=>/claude/i.test(n)?'Claude':/gemini|antigravity/i.test(n)?'Gemini':/codex/i.test(n)?'Codex':/cursor/i.test(n)?'Cursor':n||'指挥';
+const brainName=n=>/claude/i.test(n)?'Claude':/gemini|antigravity|agy/i.test(n)?'反重力':/codex/i.test(n)?'Codex':/cursor/i.test(n)?'Cursor':n||'老板';
 // 内容没变就不重画；人正在里面打字也不重画
 const put=(id,html)=>{const el=$(id);if(el._h===html)return false;const f=document.activeElement;if(el._h!==undefined&&el.contains(f)&&/TEXTAREA|SELECT|INPUT/.test(f.tagName)&&!el._force)return false;el._force=false;el._h=html;
 const keep=f&&el.contains(f)&&f.dataset.a?`[data-a="${f.dataset.a}"][data-v="${CSS.escape(f.dataset.v||'')}"]`:'';el.innerHTML=html;if(keep)el.querySelector(keep)?.focus();return true};
-const KIND={做网页:['画面、图片、动画','功能代码、测试','左右拖动，对比改动前后的画面'],写程序:['界面和图标，没有就不派','写代码、跑测试、改 bug','看快了多少、测试过没过，不用读代码'],写文章:['配图','查资料、写初稿','对照改前改后的文字'],整理数据:['图表，没有就不派','清洗、合并、计算','抽几行对照，原文件不动'],其他:['需要画面时才派','大量重复的活','先看样品，再看成品']};
+const KIND={做网页:['写页面和功能、跑测试','左右拖动，对比改动前后的画面'],写程序:['写代码、跑测试、改 bug','看快了多少、测试过没过，不用读代码'],写文章:['查资料、写初稿','对照改前改后的文字'],整理数据:['清洗、合并、计算','抽几行对照，原文件不动'],其他:['大量重复的活','先看样品，再看成品']};
 const RES={working:'进行中',queued:'排队中',review:'等你看',accepted:'已通过',returned:'退回过',restored:'已换回旧版',stopped:'已停下',failed:'中途停了',asked:'有问题问你',stuck:'卡住了',unverified:'验收没过',continued:'已接着做',done:'做完了'};
 const BAD=new Set(['failed','stuck','unverified']),FLT={all:'全部',live:'进行中',review:'等你看',bad:'有问题'};
-let S=null,Q=null,WB=null,cur=store.get('tab',''),flt='all',kind='做网页',cutAt=50,shot=0,note='',writing=false,revId='',busy=false,lastWait=null,undoFn=null;
+let S=null,Q=null,boss=store.get('boss','claude'),hand=store.get('hand',''),cur=store.get('tab',''),flt='all',kind='做网页',cutAt=50,shot=0,note='',writing=false,revId='',busy=false,lastWait=null,undoFn=null;
 const P=()=>S.projects.find(p=>p.key===cur);
-const lab=e=>S.engines[e]?.label||e;
+const W=()=>S.workers.find(w=>w.id===hand)||S.workers[0],wname=w=>w.label+(w.detail?`（${w.detail}）`:'');
+const pickOne=(attr,L,v)=>`<select ${attr}>${L.map(([k,t])=>`<option value="${esc(k)}" ${k===v?'selected':''}>${esc(t)}</option>`).join('')}</select>`,line=(t,d,c)=>`<label><span>${t}<small>${d}</small></span>${c}</label>`;
 /* ---- 成品对比 ---- */
 const blobs=new Map(),img=(q)=>{if(!blobs.has(q)){blobs.set(q,'');fetch('/api/image?'+q,{headers:head()}).then(r=>r.ok?r.blob():null).then(b=>{blobs.set(q,b?URL.createObjectURL(b):'x');$('rev')._h=undefined;draw()}).catch(()=>{})}return blobs.get(q)};
 const texts=new Map(),prose=(t,f)=>{const k=t+'|'+f;if(!texts.has(k)){texts.set(k,null);api(`/api/text?task=${t}&file=${encodeURIComponent(f)}`).then(d=>{const A=(d.before||'').split(/\n\s*\n/),B=(d.after||'').split(/\n\s*\n/),i=B.findIndex(x=>!A.includes(x));const at=Math.max(0,i),old=A.find((x,j)=>j>=at&&!B.includes(x))||A[at]||'';texts.set(k,{before:old===B[at]?'':old,after:B[at]||''});$('rev')._h=undefined;draw()})}return texts.get(k)};
@@ -195,49 +195,48 @@ const say={question:`${esc(a.who)} 停下来问你`,ask:`${esc(a.who)} 要你拍
 const free=`<div class="row"><input type="text" id="say-${id}" placeholder="或者自己写一句" aria-label="自己写回答" data-send="${id}"><button data-a="say" data-id="${id}" data-v="">发送</button></div>`;
 const act=a.type==='question'||a.type==='ask'?(a.options.length?`<div class="acts">${a.options.map((o,i)=>btn('opt',o,!i,o)).join('')}</div>`:'')+free
 :a.type==='verify'?`<details><summary>看检查输出的原文</summary><code>${esc(a.command)}</code><pre>${esc(a.output||'没有输出')}</pre></details><div class="acts">${btn('resume','让它接着改',1)}${btn('dismiss','先不管')}</div>`
-:a.type==='stuck'?`<div class="acts">${btn('tellboss','复制，交给指挥',1)}${btn('dismiss','知道了')}</div>`
+:a.type==='stuck'?`<div class="acts">${btn('tellboss','复制，交给老板',1)}${btn('dismiss','知道了')}</div>`
 :`<div class="acts">${a.canResume?btn('resume','接着干',1):''}${btn('dismiss','先不管')}</div>`;
 return `<div class="card ask"><div class="who">${dot(a.engine)}${say}</div><h2>${esc(a.title)}</h2><p style="white-space:pre-line">${esc(a.detail)}</p>${act}</div>`};
 const revCard=(p)=>{const r=p.review,d=p.decided;
-if(!r){if(d)return `<div class="card calm"><h2>「${esc(d.role)}」${{accepted:'已通过',returned:'已退回返工',restored:'已换回旧版'}[d.state]}</h2>${d.note?`<p>你的意见：${esc(d.note)}</p>`:''}<p style="margin-top:8px">${p.running?'他们还在干活，做完会出现在这里。':'想继续的话，去指挥的窗口里说下一步。'}</p></div>`;
+if(!r){if(d)return `<div class="card calm"><h2>「${esc(d.role)}」${{accepted:'已通过',returned:'已退回返工',restored:'已换回旧版'}[d.state]}</h2>${d.note?`<p>你的意见：${esc(d.note)}</p>`:''}<p style="margin-top:8px">${p.running?'他们还在干活，做完会出现在这里。':'想继续的话，去老板的窗口里说下一步。'}</p></div>`;
 return `<div class="card calm"><h2>${p.running?'做完会放在这里给你看':'还没有要看的成品'}</h2><p>成品会用图片、数字或文字对比来展示，不用读代码。</p></div>`}
 const view=r.images?.length?pic(r):r.metrics?nums(r.metrics):r.text?two(para(r.text.before),para(r.text.after)):r.table?two(rows(r.table.before),rows(r.table.after),'tb'):r.prose?(x=>x?two(para(x.before),para(x.after)):'')(prose(r.taskId,r.prose)):'';
-return `<div class="card" style="flex:1"><div class="who">${dot(r.engine)}${esc(r.who)} 做的，${r.brainChecked?esc(brainName(p.brain))+' 检查过了':'指挥还没写检查结果'}</div><h2>${esc(r.title)}</h2><p>${esc(r.detail)}</p>${r.warnings.length?`<p class="warn">${r.warnings.map(esc).join('<br>')}</p>`:''}${view}
+return `<div class="card" style="flex:1"><div class="who">${dot(r.engine)}${esc(r.who)} 做的，${r.brainChecked?esc(brainName(p.brain))+' 检查过了':'老板还没写检查结果'}</div><h2>${esc(r.title)}</h2><p>${esc(r.detail)}</p>${r.warnings.length?`<p class="warn">${r.warnings.map(esc).join('<br>')}</p>`:''}${view}
 ${r.checks.length?`<ul class="chk">${r.checks.map(c=>`<li>${esc(c)}</li>`).join('')}</ul>`:''}
 ${writing?`<textarea id="nt" aria-label="退回意见" placeholder="现在像什么，应该像什么。比如：红汤太暗，真的火锅油是亮的">${esc(note)}</textarea><div class="acts"><button class="go" data-a="return" data-v="">发回去重做</button><button data-a="cancel" data-v="">先不退</button></div>`
 :`<div class="acts"><button class="go" data-a="accept" data-v="">通过</button><button data-a="write" data-v="">不对，写意见</button>${r.canRestore?'<button data-a="restore" data-v="">换回旧版</button>':''}</div>`}
 ${r.fileCount?`<details id="fd"><summary>看它改了哪些文件</summary>${fileList(r.taskId,r.files)}</details>`:''}${p.moreReviews?`<p style="margin-top:12px;color:var(--mute);font-size:15px">后面还有 ${p.moreReviews} 个成品等你看。</p>`:''}</div>`};
 const fileList=(t,L)=>`<ul class="files">${L.map(f=>`<li><button data-a="diff" data-id="${t}" data-v="${esc(f.path)}"><span>${{A:'新建 ',D:'删除 '}[f.status]||''}${esc(f.path)}</span><span>+${f.added??'?'} −${f.removed??'?'}</span></button></li>`).join('')}</ul>`;
-const team=p=>{const boss=brainName(p.brain),n=p.waiting;
-return `<div class="w"><div class="who">${dot('boss')}<b>${esc(boss)}</b>指挥和验收</div><p>${n?'等你决定':p.running?'盯着他们干活，做完就验收':'在它的窗口里说下一步就行'}</p><div class="foot"><span>${p.batches.length?`第 ${p.current} 批，共 ${p.batches.length} 批`:'还没分批'}</span></div></div>`
+const team=p=>{const boss=p.brain?brainName(p.brain):p.bossName||'老板',n=p.waiting;
+return `<div class="w"><div class="who">${dot('boss')}<b>${esc(boss)}</b>老板</div><p>${n?'等你决定':p.running?'盯着他们干活，做完就验收':'在它的窗口里说下一步就行'}</p><div class="foot"><span>${p.batches.length?`第 ${p.current} 批，共 ${p.batches.length} 批`:'还没分批'}</span></div></div>`
++(p.worker?'':`<div class="w off"><div class="who"><b>还没选谁干活</b></div><p>${S.workers.length?'在下面的“分工设置”里选一个，或者告诉老板用谁。':'这台电脑还没装能干活的 AI，点“新项目”看怎么装。'}</p></div>`)
 +p.team.map(w=>`<div class="w ${w.state==='idle'?'off':''}"><div class="who">${dot(w.engine)}<b>${esc(w.who)}</b>${w.role}</div><p>${w.installed?esc(w.text):`这台电脑还没装 ${esc(S.engines[w.engine]?.name||w.engine)}`}</p><div class="foot"><span>${w.state==='working'?`第 ${w.step} 步，已经 ${dur(S.now-w.startedAt)}`:w.state==='queued'?'排队中':w.state==='stopped'?'停着':'空闲'}</span>${w.state==='working'||w.state==='queued'?`<button data-a="stop" data-id="${w.taskId}" data-v="">停下</button>`:w.state==='stopped'?`<button data-a="resume" data-id="${w.taskId}" data-v="">接着干</button>`:''}</div></div>`).join('')};
 /* ---- 专业数据 ---- */
 const tot=u=>u.inputTokens+u.cacheReadTokens+u.outputTokens,hit=u=>{const i=u.inputTokens+u.cacheReadTokens;return i?Math.round(u.cacheReadTokens/i*100)+'%':'没有数据'};
-const usage=p=>{const E=Object.entries(p.usage.byEngine),b=p.usage.boss,all=E.reduce((s,[,u])=>s+tot(u),0)+(b?tot(b):0),sum={inputTokens:0,cacheReadTokens:0};E.forEach(([,u])=>{sum.inputTokens+=u.inputTokens;sum.cacheReadTokens+=u.cacheReadTokens});
+const usage=p=>{const E=Object.entries(p.usage.byWorker),b=p.usage.boss,all=E.reduce((s,[,u])=>s+tot(u),0)+(b?tot(b):0),sum={inputTokens:0,cacheReadTokens:0};E.forEach(([,u])=>{sum.inputTokens+=u.inputTokens;sum.cacheReadTokens+=u.cacheReadTokens});
 const re=p.jobs.filter(j=>j.rework).length;
-put('figs',[[num(all),'一共用了多少 Token'],[b&&all?Math.round(tot(b)/all*100)+'%':'查不到','指挥占了多少，越低越省'],[hit(sum),'干活的 AI，缓存命中率'],[`${p.jobs.length} 次`,`派活次数，其中 ${re} 次是返工或接着做`]].map(([n,t])=>`<div><div class="num">${n}</div><span>${t}</span></div>`).join(''));
-const J=p.jobs.filter(j=>j.tokens).slice(0,8),top=Math.max(1,...J.map(j=>j.tokens)),used=[...new Set(J.map(j=>j.engine))];
-put('leg',used.length>1?used.map(e=>`<span>${dot(e)}${esc(lab(e))}</span>`).join(''):'');
+put('figs',[[num(all),'一共用了多少 Token'],[b&&all?Math.round(tot(b)/all*100)+'%':'查不到','老板占了多少，越低越省'],[hit(sum),'干活的 AI，缓存命中率'],[`${p.jobs.length} 次`,`派活次数，其中 ${re} 次是返工或接着做`]].map(([n,t])=>`<div><div class="num">${n}</div><span>${t}</span></div>`).join(''));
+const J=p.jobs.filter(j=>j.tokens).slice(0,8),top=Math.max(1,...J.map(j=>j.tokens)),used=[...new Map(J.map(j=>[j.who,j.engine]))];
+put('leg',used.length>1?used.map(([n,e])=>`<span>${dot(e)}${esc(n)}</span>`).join(''):'');
 put('bars',J.map(j=>`<div class="bar"><span>${esc(j.role)}</span><div class="t"><u data-tip="${esc(j.role)}，${esc(j.who)}，${num(j.tokens)} Token，用时 ${dur(j.ms)}" style="width:${Math.max(.6,j.tokens/top*100)}%;background:var(--${hue(j.engine)})"></u></div><b>${num(j.tokens)}</b></div>`).join('')||'<p class="empty">还没有用量。派出第一个活之后，这里会出现每次用了多少。</p>');
 const tr=(e,name,n,u)=>`<tr><td>${dot(e)}${esc(name)}</td><td data-l="次数">${n}</td><td data-l="新输入">${num(u.inputTokens)}</td><td data-l="读缓存">${num(u.cacheReadTokens)}</td><td data-l="输出">${num(u.outputTokens)}</td><td data-l="缓存命中率">${hit(u)}</td><td data-l="合计"><b>${num(tot(u))}</b></td></tr>`;
-put('ut',(b?tr('boss','Claude Code（指挥）',b.requests+' 次请求',b):'')+E.map(([e,u])=>tr(e,S.engines[e]?.name||e,`派活 ${u.tasks} 次`,u)).join(''));
-$('unote').textContent=(b?'指挥的用量来自 Claude Code 在本机的日志，从这个项目第一次派活前一小时开始算。':'没有找到 Claude Code 在这个文件夹里的日志，所以指挥用了多少查不到。用别的指挥，或者它不是在这个文件夹里打开的，都会这样。')+'干活的 AI 按最近的派活记录统计。'};
-const quota=()=>{const it=Q?.agy?.items||[];put('qs',(it.length?`<div class="q">${it.map(q=>`<div class="${q.left<20?'low':''}"><div class="who" style="margin:0">${dot('gemini')}${esc(q.name)}，${esc(q.span)}</div><div class="num">剩 ${q.left}%</div><div class="m"><u style="width:${q.left}%"></u></div><small>${q.resetAt?new Date(q.resetAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+' 恢复':''}${q.left<20?'，建议少派画面活':''}</small></div>`).join('')}</div>`:`<p class="empty">Gemini：${!Q?'正在查…':Q.agy?.installed?esc(Q.agy.error):'没装 agy，查不到'}</p>`)+'<p class="lead" style="margin:16px 0 0">Claude 和 DeepSeek 没有给本机工具查额度的办法，要到它们自己的窗口或官网看。</p>')};
+put('ut',(b?tr('boss','Claude（老板）',b.requests+' 次请求',b):'')+E.map(([n,u])=>tr(u.engine,n,`派活 ${u.tasks} 次`,u)).join(''));
+$('unote').textContent=(b?'老板的用量来自 Claude Code 在本机的日志。如果它不是在这个文件夹里打开的，只算第一次到最后一次为这个项目派活、验收之间的部分。':p.boss==='antigravity'?'反重力当老板时，它自己用了多少查不到。':'没有找到老板的用量：Claude Code 的日志里还没有这个项目的记录。')+'干活的 AI 按最近的派活记录统计。'};
+const quota=()=>{const it=Q?.agy?.items||[];put('qs',(it.length?`<div class="q">${it.map(q=>`<div class="${q.left<20?'low':''}"><div class="who" style="margin:0">${dot('gemini')}${esc(q.name)}，${esc(q.span)}</div><div class="num">剩 ${q.left}%</div><div class="m"><u style="width:${q.left}%"></u></div><small>${q.resetAt?new Date(q.resetAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+' 恢复':''}${q.left<20?'，建议先少派活':''}</small></div>`).join('')}</div>`:`<p class="empty">谷歌 AI：${!Q?'正在查…':Q.agy?.installed?esc(Q.agy.error):'没装 agy，查不到'}</p>`)+'<p class="lead" style="margin:16px 0 0">Claude 和 DeepSeek 没有给本机工具查额度的办法，要到它们自己的窗口或官网看。</p>')};
 const jobs=p=>{put('flt',Object.entries(FLT).map(([k,t])=>`<button data-a="flt" data-v="${k}" aria-pressed="${flt===k}">${t}</button>`).join(''));
 const L=p.jobs.filter(j=>flt==='all'||(flt==='live'?/working|queued/.test(j.state):flt==='review'?j.state==='review':BAD.has(j.state)));
 put('jt',L.map(j=>`<tr><td><button class="link" data-a="job" data-id="${j.id}" data-v="">${esc(j.role)}</button></td><td data-l="谁做的">${dot(j.engine)}${esc(j.who)}</td><td data-l="用时">${dur(j.ms)}</td><td data-l="Token">${num(j.tokens)}</td><td data-l="改动">${j.readOnly?'只读':j.changes?`${j.changes.count} 个文件 +${j.changes.added} −${j.changes.removed}`:/working|queued/.test(j.state)?'还没做完':'没有存档'}</td><td data-l="会话" class="mono">${esc(j.session.slice(0,8)||'无')}</td><td data-l="结果" class="st ${BAD.has(j.state)?'bad':/accepted|done/.test(j.state)?'ok':''}">${RES[j.state]}</td></tr>`).join('')||'<tr><td colspan="7" class="empty">没有符合的记录</td></tr>')};
 const logs=p=>{const el=$('lg'),end=el.scrollHeight-el.scrollTop-el.clientHeight<40;if(put('lg',p.log.map(l=>`<div><span>${clock(l.at)}</span><b>${esc(l.who)}</b><code${l.bad?' style="color:#ffb0a0"':''}>${l.tool?esc(l.tool)+'  ':''}${esc(l.text)}</code></div>`).join('')||'<div>还没有动静</div>')&&end)el.scrollTop=el.scrollHeight};
-const settings=()=>{const s=S.settings,code=s.heavyEngine||s.defaultEngine,sel=(k,v)=>`<select data-set="${k}">${Object.values(S.engines).map(e=>`<option value="${e.id}" ${e.id===v?'selected':''}>${esc(e.name)}${e.installed?'':'（没装）'}</option>`).join('')}</select>`,
-mod=(k,v,e)=>`<input type="text" data-set="${k}" value="${esc(v||'')}" placeholder="不填就用它自己的默认" list="m-${e}" spellcheck="false"><datalist id="m-${e}">${(S.engines[e]?.models||[]).map(m=>`<option value="${esc(m.value)}">${esc(m.label)}</option>`).join('')}</datalist>`,
-box=(k,v)=>`<input type="checkbox" data-set="${k}" ${v?'checked':''}>`,row=(t,d,c)=>`<label><span>${t}<small>${d}</small></span>${c}</label>`;
-put('st',row('画面和图片','网页外观、配图、动画',sel('look',s.lookEngine||s.defaultEngine))+row('画面用哪个模型','',mod('lookModel',s.lookModel,s.lookEngine||s.defaultEngine))
-+row('代码和体力活','写代码、跑测试、整理数据',sel('code',code))+row('代码用哪个模型','',mod('codeModel',s.engineModels?.[code]||'',code))
-+row('每次派活自动存档','能一键换回旧版，不影响你自己的 git',box('checkpoints',s.checkpoints))+row('不让干活的 AI 自己提交代码','提交由指挥或你自己来',box('blockWorkerCommit',s.blockWorkerCommit))
-+row('放宽 Gemini 的权限','它总说“权限不够”时再开。开了以后它执行命令不再确认，也不再限制在项目文件夹里',box('agySkipPermissions',s.agySkipPermissions))+row('有事叫我','有 AI 等你答复时，电脑弹通知',box('ping',store.get('ping',false))))};
-const web=()=>{if(!WB)return;put('wb',WB.running?`<p>已打开，能碰的文件夹：${(WB.workspaces||[]).map(esc).join('，')}</p><p style="margin-top:10px">把这行地址填进浏览器扩展 MCP SuperAssistant。里面有钥匙，别发给别人：</p><code class="cmd">${esc(WB.url||'')}</code><div class="acts"><button data-a="copyurl" data-v="">复制地址</button><button data-a="weboff" data-v="">关闭</button></div>`
-:`<div class="row"><input type="text" id="wd" aria-label="网页版能用的文件夹" placeholder="选一个文件夹，完整路径" value="${esc(P()?.cwd||'')}"><button data-a="webon" data-v="">打开</button></div>`)};
-const need=()=>{const look=['agy','gemini'].some(e=>S.engines[e]?.installed),code=S.engines[S.settings.heavyEngine||S.settings.defaultEngine]?.installed,win=/Win/.test(navigator.platform);
-put('need',(look?'':`<p style="margin-top:6px"><b>还没装画面用的 Gemini（agy）</b></p><p>在终端里运行，再打开一次 agy 登录：</p><code class="cmd mono">${win?'irm https://antigravity.google/cli/install.ps1 | iex':'curl -fsSL https://antigravity.google/cli/install.sh | bash'}</code>`)+(code?'':'<p style="margin-top:6px"><b>还没装写代码用的 DeepSeek（dsh）</b></p><p>需要 Node 24.22.3 以上，然后在终端里运行：</p><code class="cmd mono">npm install -g @deepseek-ai/dsh</code>')||'<p>开工前先做一小块样品给你看，你点头了才继续。</p>')};
+const settings=p=>{const s=S.settings,box=(k,v)=>`<input type="checkbox" data-set="${k}" ${v?'checked':''}>`,L=S.workers.map(w=>[w.id,wname(w)]);
+if(!L.some(([k])=>k===p.worker))L.unshift([p.worker,p.worker?p.worker+'（这台电脑上没有）':S.workers.length?'还没选':'还没装能干活的 AI']);
+put('who',line('谁当老板','拆任务、做最难的部分、验收。在它的窗口里跟它说话',pickOne('data-crew="boss"',S.bosses.map(b=>[b.id,b.name]),p.boss||'claude'))+line('谁来干活','大部分活交给它。要生成图片时，会自动交给谷歌 AI',pickOne('data-crew="worker"',L,p.worker)));
+put('st',line('每次派活自动存档','能一键换回旧版，不影响你自己的 git',box('checkpoints',s.checkpoints))+line('不让干活的 AI 自己提交代码','提交由老板或你自己来',box('blockWorkerCommit',s.blockWorkerCommit))
++line('放宽谷歌 AI 的权限','它总说“权限不够”时再开。开了以后它执行命令不再确认，也不再限制在项目文件夹里',box('agySkipPermissions',s.agySkipPermissions))+line('有事叫我','有 AI 等你答复时，电脑弹通知',box('ping',store.get('ping',false))))};
+const need=()=>{const has=e=>S.engines[e]?.installed,win=/Win/.test(navigator.platform),
+agy=`<p style="margin-top:12px"><b>谷歌 AI（agy）</b>，能写代码，也能生成图片</p><p>在终端里运行，再打开一次 agy 登录：</p><code class="cmd mono">${win?'irm https://antigravity.google/cli/install.ps1 | iex':'curl -fsSL https://antigravity.google/cli/install.sh | bash'}</code>`,
+dsh='<p style="margin-top:12px"><b>DeepSeek（dsh）</b>，也能接混元 Hy4 等别的模型</p><p>需要 Node 24.22.3 以上，然后在终端里运行：</p><code class="cmd mono">npm install -g @deepseek-ai/dsh</code>';
+put('need',!has('agy')&&!has('dsh')?`<p class="warn">这台电脑还没装能干活的 AI，下面两个至少装一个。</p>${agy}${dsh}`:'<p>开工前先做一小块样品给你看，你点头了才继续。</p>'+(has('agy')?'':`<details><summary>需要生成图片的话，再装一个谷歌 AI</summary>${agy}</details>`)+(has('dsh')?'':`<details><summary>想换 DeepSeek 或混元来干活</summary>${dsh}</details>`))};
 /* ---- 总画面 ---- */
 function draw(){if(!S)return;if(!P()&&cur!=='new')cur=S.projects[0]?.key||'new';const p=P(),isNew=!p;
 put('tabs',S.projects.map(x=>`<button data-a="tab" data-v="${esc(x.key)}" aria-pressed="${x.key===cur}" title="${esc(x.cwd)}">${esc(x.name)}${x.waiting?`<em aria-label="${x.waiting} 件事等你">${x.waiting}</em>`:''}</button>`).join('')+`<button data-a="tab" data-v="new" aria-pressed="${isNew}">＋ 新项目</button>`);
@@ -246,14 +245,15 @@ const all=S.projects.reduce((s,x)=>s+x.waiting,0);document.title=(all?`(${all}) 
 if(lastWait!==null&&all>lastWait&&document.hidden&&store.get('ping',false)&&self.Notification?.permission==='granted'){const w=S.projects.find(x=>x.waiting);new Notification('有事等你决定',{body:`${w.name}：${w.asks[0]?.title||w.review?.title||''}`})}lastWait=all;
 if(isNew){$('h').textContent='你想做什么？';$('sub').textContent='说一句话就行，不用懂技术。写程序、写文章、整理表格，都用同一套流程。';
 put('kinds',Object.keys(KIND).map(k=>`<button data-a="kind" data-v="${k}" aria-pressed="${k===kind}">${k}</button>`).join(''));
-const k=KIND[kind],look=S.settings.lookEngine||S.settings.defaultEngine,code=S.settings.heavyEngine||S.settings.defaultEngine;
-put('plan',[['boss','指挥','拆任务、检查每一批、不合格就退回'],[look,lab(look),k[0]],[code,lab(code),k[1]],['','你',k[2]]].map(([e,n,t])=>`<li>${e?dot(e):'<span class="dot" style="border:2px solid"></span>'}<b>${esc(n)}</b><span>${t}</span></li>`).join(''));need();return}
+const w=W(),draws=w&&!w.image&&S.workers.find(x=>x.image);
+put('crew',line('谁当老板','贵的、聪明的那个',pickOne('data-pick="boss"',S.bosses.map(b=>[b.id,b.name]),boss))+line('谁来干活','便宜的那个，只列这台电脑上能用的',S.workers.length?pickOne('data-pick="hand"',S.workers.map(x=>[x.id,wname(x)]),w.id):'<span>还没装</span>'));
+put('plan',[['boss',S.bosses.find(b=>b.id===boss)?.name||'Claude','拆任务、做最难的部分、检查每一批'],...(w?[[w.engine,w.label,KIND[kind][0]]]:[]),...(draws?[[draws.engine,draws.label,'需要图片时才派']]:[]),['','你',KIND[kind][1]]].map(([e,n,t])=>`<li>${e?dot(e):'<span class="dot" style="border:2px solid"></span>'}<b>${esc(n)}</b><span>${t}</span></li>`).join(''));need();return}
 const n=p.waiting,rv=p.review;if((rv?.taskId||'')!==revId){revId=rv?.taskId||'';writing=false;note='';shot=0;$('rev')._force=true}
 $('h').textContent=n>1||(n&&!rv)?`有 ${n} 件事等你决定`:rv?'就差你看一眼结果':p.running?'不用管，他们在干活':p.jobs.length?'没有事等你':'准备好了，还没开工';
 $('sub').textContent=(p.batches.length?`${p.name}做到第 ${p.current} 批，一共 ${p.batches.length} 批${p.batches[p.current-1]?'：'+p.batches[p.current-1]:''}。`:p.goal||p.cwd);
 const only=!p.asks.length||(!rv&&!p.decided);$('mg').classList.toggle('solo',only);$('asks').hidden=!p.asks.length;$('rev').hidden=only&&p.asks.length>0;put('asks',p.asks.map(askCard).join(''));
-const open=$('fd')?.open;if(put('rev',revCard(p))&&open&&$('fd'))$('fd').open=true;cutMove();put('team',team(p));usage(p);quota();jobs(p);logs(p);settings();web()}
-const tick=async()=>{if(busy)return;busy=true;try{const d=await api('/api/console');if(d.code==='unauthorized'){$('off').hidden=false;$('off').textContent='还没登录，或者登录过期了。在终端运行 node scripts/cli-bridge-cli.mjs dashboard（装过命令的话是 cobblers dashboard），或者跟指挥说“打开控制台”。';$('h').textContent='需要重新登录'}else if(d.ok){$('off').hidden=true;S=d;draw()}else throw 0}catch(e){if(e)console.error(e);$('off').hidden=false;$('off').textContent='连不上后台了，正在重试。如果一直这样，重新运行启动脚本。'}finally{busy=false}};
+const open=$('fd')?.open;if(put('rev',revCard(p))&&open&&$('fd'))$('fd').open=true;cutMove();put('team',team(p));usage(p);quota();jobs(p);logs(p);settings(p)}
+const tick=async()=>{if(busy)return;busy=true;try{const d=await api('/api/console');if(d.code==='unauthorized'){$('off').hidden=false;$('off').textContent='还没登录，或者登录过期了。在终端运行 cobblers dashboard（没装这个命令就用 node scripts/cli-bridge-cli.mjs dashboard），或者跟老板说“打开控制台”。';$('h').textContent='需要重新登录'}else if(d.ok){$('off').hidden=true;S=d;draw()}else throw 0}catch(e){if(e)console.error(e);$('off').hidden=false;$('off').textContent='连不上后台了，正在重试。如果一直这样，重新运行启动脚本。'}finally{busy=false}};
 /* ---- 按钮 ---- */
 const toast=(m,undo)=>{undoFn=undo||null;$('toast').firstChild.textContent=m;$('undo').hidden=!undo;$('toast').classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>$('toast').classList.remove('on'),undo?10000:5000)};
 const run=async(path,body,msg,undo)=>{const d=await api(path,body);if(!d.ok)toast(d.error||'没成功');else toast(msg,undo);['rev','asks'].forEach(i=>$(i)._force=true);await tick();return d};
@@ -267,10 +267,10 @@ const restore=async(force)=>{const r=P().review,d=await api('/api/review',{taskI
 if(!d.ok)toast(d.error);else toast('已换回旧版',()=>undoReview(r.taskId));$('rev')._force=true;tick()};
 const undoReview=async(id,force)=>{const d=await api('/api/review',{taskId:id,action:'undo',force});if(d.code==='changed-since'&&await sure('文件后来又变过','<p>撤销会盖掉后来的改动。</p>','还是撤销'))return undoReview(id,true);toast(d.ok?'已撤销':d.error);$('rev')._force=true;tick()};
 const A={
-tab:v=>{cur=v;store.set('tab',v);['rev','asks','wb'].forEach(i=>$(i)._force=true);draw()},kind:v=>{kind=v;draw()},flt:v=>{flt=v;draw()},shot:v=>{shot=+v;draw()},
+tab:v=>{cur=v;store.set('tab',v);['rev','asks','who'].forEach(i=>$(i)._force=true);draw()},kind:v=>{kind=v;draw()},flt:v=>{flt=v;draw()},shot:v=>{shot=+v;draw()},
 opt:(v,id)=>answer(id,v),say:(v,id)=>{const t=$('say-'+id).value.trim();if(t)answer(id,t);else $('say-'+id).focus()},
 resume:(v,id)=>run('/api/resume',{taskId:id},'它接着干了'),dismiss:(v,id)=>run('/api/dismiss',{taskId:id},'好，先放着'),stop:(v,id)=>run('/api/stop',{taskId:id},'已经让它停下，点“接着干”会继续'),
-tellboss:(v,id)=>{const a=P().asks.find(x=>x.taskId===id);copy(`三个臭皮匠的任务 ${id} 卡住了（文件夹 ${P().cwd}）。\n它说：${a.detail}\n\n请你看一下原因，由你亲自接手，或者换个做法重新派。`,'已复制，粘贴给指挥')},
+tellboss:(v,id)=>{const a=P().asks.find(x=>x.taskId===id);copy(`三个臭皮匠的任务 ${id} 卡住了（文件夹 ${P().cwd}）。\n它说：${a.detail}\n\n请你看一下原因，由你亲自接手，或者换个做法重新派。`,'已复制，粘贴给老板')},
 accept:()=>{const id=P().review.taskId;run('/api/review',{taskId:id,action:'accept'},'已通过',()=>undoReview(id))},write:()=>{writing=true;$('rev')._force=true;draw();$('nt').focus()},cancel:()=>{writing=false;$('rev')._force=true;draw()},
 return:()=>{if(!note.trim()){$('nt').focus();toast('先写一句意见，它才知道改哪里');return}run('/api/review',{taskId:P().review.taskId,action:'return',note},'已经发回去重做了').then(d=>{if(d.ok){note='';writing=false}})},restore:()=>restore(false),
 diff:async(v,id)=>{show(v,'<p class="empty">正在读…</p>');const d=await api(`/api/diff?task=${id}&file=${encodeURIComponent(v)}`);$('db').innerHTML=d.ok?`<pre>${color(d.diff||'没有文字上的改动')}</pre>`:`<p class="warn">${esc(d.error)}</p>`},
@@ -278,21 +278,21 @@ job:async(v,id)=>{const d=await api('/api/status'),t=[...(d.activeTasks||[]),...
 show(t.role,`<p class="lead" style="margin:4px 0 12px">${esc(t.engine)}，${esc(t.model||'默认模型')}，${esc(t.permission)}，编号 <span class="mono">${esc(t.id)}</span></p>${t.verify?`<p><b>验收${t.verify.status==='passed'?'通过':'没过'}</b></p><code>${esc(t.verify.command)}</code>${t.verify.output?`<pre>${esc(t.verify.output)}</pre>`:''}`:''}${t.changes?.files?.length?`<p style="margin-top:12px"><b>改动的文件</b></p>${fileList(t.id,t.changes.files)}`:''}<p style="margin-top:12px"><b>它的汇报</b></p><pre>${esc(t.finalText||t.error||'还没有汇报')}</pre>`)},
 close:()=>$('dlg').close(),
 pick:async()=>{const d=await api('/api/pick-folder',{});if(d.path)$('nd').value=d.path;else toast('没有选到文件夹，也可以直接把路径粘贴进来')},
-copy:()=>{const t=$('nx').value.trim(),d=$('nd').value.trim();if(!t){$('nx').focus();toast('先说一句你要什么');return}copy(`用三个臭皮匠做这个项目。\n文件夹：${d||'（你来建一个，告诉我在哪）'}\n类型：${kind}\n我要的：${t}\n\n先登记项目、分好批次，然后做一小块样品给我看，我点头了再继续。你负责拆任务和验收，活派给他们干。`,'已复制，粘贴到指挥的窗口里发出去')},
-direct:async()=>{const t=$('nx').value.trim(),d=$('nd').value.trim();if(!t||!d){(t?$('nd'):$('nx')).focus();toast(t?'先选一个文件夹':'先说一句你要什么');return}const s=S.settings,e=/画|图|颜色|样式|字体|动画/.test(t)?s.lookEngine||s.defaultEngine:s.heavyEngine||s.defaultEngine;
-const r=await api('/api/run',{engine:e,cwd:d,prompt:t,role:t.slice(0,16)});if(!r.id){toast(r.error||'没能派出去');return}$('nx').value='';toast(`已经派给 ${lab(e)}`);await tick();const j=S.projects.find(x=>x.jobs.some(y=>y.id===r.id));if(j)A.tab(j.key)},
-webon:async()=>{const d=await api('/api/web-bridge',{workspaces:[$('wd').value.trim()]});if(d.ok){WB=d.webBridge;toast('已打开')}else toast(d.error);$('wb')._force=true;loadWeb()},weboff:async()=>{const d=await api('/api/web-bridge',{action:'stop'});WB=d.webBridge;toast('已关闭');draw()},copyurl:()=>copy(WB.url,'已复制，填进浏览器扩展'),
+copy:()=>{const w=W(),t=$('nx').value.trim(),d=$('nd').value.trim();if(!t){$('nx').focus();toast('先说一句你要什么');return}copy(`用三个臭皮匠做这个项目。\n文件夹：${d||'（你来建一个，告诉我在哪）'}\n类型：${kind}\n老板：${S.bosses.find(b=>b.id===boss)?.name}，就是你\n干活的：${w?`${wname(w)}，编号 ${w.id}`:'还没装，先帮我看看装哪个'}\n我要的：${t}\n\n先登记项目，把干活的人选记下来，分好批次，然后做一小块样品给我看，我点头了再继续。最难的部分和最关键的画面你亲自做，其余的派出去。`,`已复制，粘贴到${boss==='claude'?' Claude Code ':'反重力'}的窗口里发出去`)},
+direct:async()=>{const t=$('nx').value.trim(),d=$('nd').value.trim();if(!t||!d){(t?$('nd'):$('nx')).focus();toast(t?'先选一个文件夹':'先说一句你要什么');return}const w=W();if(!w){toast('先装一个能干活的 AI，右边有说明');return}
+const r=await api('/api/run',{worker:w.id,cwd:d,prompt:t,role:t.slice(0,16)});if(!r.id){toast(r.error||'没能派出去');return}$('nx').value='';toast(`已经派给 ${w.label}`);await tick();const j=S.projects.find(x=>x.jobs.some(y=>y.id===r.id));if(j)A.tab(j.key)},
 };
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.id==='undo'){$('toast').classList.remove('on');undoFn?.();return}const f=A[b.dataset.a];if(!f||b.disabled)return;const r=f(b.dataset.v,b.dataset.id);if(r?.then){b.disabled=true;r.finally(()=>b.disabled=false)}});
 document.addEventListener('input',e=>{if(e.target.id==='cut'){cutAt=+e.target.value;cutMove()}else if(e.target.id==='nt')note=e.target.value});
 document.addEventListener('keydown',e=>{const id=e.target.dataset?.send;if(id&&e.key==='Enter'&&!e.isComposing)A.say('',id)});
-document.addEventListener('change',async e=>{const k=e.target.dataset?.set;if(!k)return;const t=e.target,v=t.type==='checkbox'?t.checked:t.value.trim();t.blur();
+document.addEventListener('change',async e=>{const D=e.target.dataset||{};if(D.pick){const v=e.target.value;e.target.blur();if(D.pick==='boss')boss=v;else hand=v;store.set(D.pick,v);$('crew')._h=undefined;draw();return}
+if(D.crew){const v=e.target.value;e.target.blur();$('who')._force=true;await run('/api/project/crew',{cwd:P().cwd,[D.crew]:v},D.crew==='worker'?'好，下一个活开始换它来干':'已保存');$('who')._h=undefined;draw();return}
+const k=D.set;if(!k)return;const t=e.target,v=t.type==='checkbox'?t.checked:t.value.trim();t.blur();
 if(k==='ping'){if(v&&self.Notification&&Notification.permission!=='granted')await Notification.requestPermission();const ok=!v||self.Notification?.permission==='granted';store.set('ping',v&&ok);toast(ok?(v?'好，有事会弹通知':'已关闭通知'):'浏览器不允许弹通知，要在浏览器设置里打开');$('st')._h=undefined;draw();return}
-const s=S.settings,code=s.heavyEngine||s.defaultEngine,patch={look:{lookEngine:v,lookModel:''},code:{defaultEngine:v,heavyEngine:'',heavyModel:''},codeModel:{engineModels:{...s.engineModels,[code]:v}}}[k]||{[k]:v};await run('/api/settings',patch,'已保存');$('st')._h=undefined;draw()});
+await run('/api/settings',{[k]:v},'已保存');$('st')._h=undefined;draw()});
 const tip=$('tip');document.addEventListener('pointermove',e=>{const t=e.target.dataset?.tip;tip.style.display=t?'block':'none';if(t){tip.textContent=t;tip.style.left=Math.min(e.clientX+12,innerWidth-250)+'px';tip.style.top=e.clientY+16+'px'}});
-const loadWeb=()=>api('/api/status').then(d=>{WB=d.webBridge||null;$('ver').textContent=d.version?'v'+d.version:'';if(S)draw()}).catch(()=>{});
+api('/api/status').then(d=>{$('ver').textContent=d.version?'v'+d.version:''}).catch(()=>{});
 const loadQuota=()=>api('/api/quota').then(d=>{Q=d;if(S)draw()}).catch(()=>{});
-if(self.__ANTIGRAVITY_SIDECAR_CONFIG__?.token)$('prolink').href='/pro?token='+encodeURIComponent(token);
-tick();loadWeb();loadQuota();setInterval(()=>{if(!document.hidden)tick()},2500);setInterval(()=>{if(document.hidden)tick()},10000);setInterval(loadQuota,300000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()});
+tick();loadQuota();setInterval(()=>{if(!document.hidden)tick()},2500);setInterval(()=>{if(document.hidden)tick()},10000);setInterval(loadQuota,300000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()});
 }
 </script></body></html>

@@ -9,7 +9,7 @@ import { homedir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSpawnSpec, detectAllEngines, findBinaryOnPath } from '../lib/adapters.mjs';
-import { readPluginVersion, writeSettings } from '../lib/store.mjs';
+import { readPluginVersion } from '../lib/store.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url)).replace(/[\\/]$/, '');
 const win = process.platform === 'win32';
@@ -58,15 +58,14 @@ function installCommand() {
 say(`\n--- 三个臭皮匠 v${readPluginVersion()} ---`);
 installCommand();
 installClaudePlugin();
-try { writeSettings({}); } catch {} // 按你之前的设置重新生成规则文件
 
 const have = detectAllEngines({ force: true });
 const row = (id, what, how) => say(have[id]?.installed ? `[OK] ${what}：已装` : `[还没装] ${what}：${how}`);
 say('\n--- 干活的 AI，至少装一个 ---');
-row('agy', 'Gemini（agy），做画面和图片', win ? 'irm https://antigravity.google/cli/install.ps1 | iex，装完运行一次 agy 登录' : 'curl -fsSL https://antigravity.google/cli/install.sh | bash，装完运行一次 agy 登录');
-row('dsh', 'DeepSeek（dsh），写代码和体力活', 'npm install -g @deepseek-ai/dsh（需要 Node 24.22.3 以上），装完运行 dsh web 配好模型');
-const others = Object.entries(have).filter(([id, e]) => e.installed && !['agy', 'dsh'].includes(id)).map(([, e]) => e.name);
-if (others.length) say(`[OK] 也能用：${others.join('、')}`);
+row('agy', '谷歌 AI（agy），能写代码，也能生成图片', win ? 'irm https://antigravity.google/cli/install.ps1 | iex，装完运行一次 agy 登录' : 'curl -fsSL https://antigravity.google/cli/install.sh | bash，装完运行一次 agy 登录');
+const node = process.versions.node.split('.').map(Number);
+const nodeOk = node[0] > 24 || (node[0] === 24 && (node[1] > 22 || (node[1] === 22 && node[2] >= 3)));
+row('dsh', 'DeepSeek（dsh），也能接混元 Hy4 等模型', `${nodeOk ? '' : `你的 Node 是 ${process.versions.node}，要先升到 24.22.3 以上，再运行 `}npm install -g @deepseek-ai/dsh，装完运行 dsh web 配好模型`);
 let git = '';
 try { git = execFileSync('git', ['--version'], { encoding: 'utf8', windowsHide: true }); } catch {}
 if (!git) say('[还没装] Git：自动存档和“换回旧版”要用它，请先装 https://git-scm.com');

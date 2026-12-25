@@ -20,3 +20,17 @@ jobs:
       - run: npm run self-test
         env:
           THREE_COBBLERS_NO_AUTO_DAEMON: "1"
+      - name: 真的装一遍（macOS / Linux）
+        if: runner.os != 'Windows'
+        run: |
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME"
+          bash ./install.sh
+          "$HOME/.local/bin/cobblers" engines
+      - name: 真的装一遍（Windows）
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node "$env:USERPROFILE\.gemini\config\plugins\three-cobblers\scripts\cli-bridge-cli.mjs" engines

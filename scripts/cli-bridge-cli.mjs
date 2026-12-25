@@ -10,6 +10,7 @@ import {
   inspectWorkspaceDiff,
   syncDshHeadlessConfig
 } from '../lib/adapters.mjs';
+import { listWorkers } from '../lib/crew.mjs';
 import { createCliBridgeRunner, MAX_WAIT_MS } from '../lib/runner.mjs';
 import { resolveDataDir } from '../lib/store.mjs';
 
@@ -61,12 +62,6 @@ async function main() {
     return;
   }
 
-  if (cmd === 'web') {
-    const { main: startWeb } = await import('./web-mcp-launcher.mjs');
-    await startWeb(rest);
-    return;
-  }
-
   if (cmd === 'help' || cmd === '--help' || cmd === '-h') {
     process.stdout.write([
       '三个臭皮匠 / Three Cobblers',
@@ -75,14 +70,12 @@ async function main() {
       '',
       '  （不写命令）                 打开控制台',
       '  dashboard [--no-open]       同上；--no-open 只给链接，不弹浏览器',
-      '  web --workspace <dir>       给网页版 AI 用的接口（会显示带钥匙的地址）',
-      '  engines                     List detected CLI engines, active routing & today/allTime stats',
-      '  run --cwd <dir> --prompt <text> [--engine <id>] [--preset <review>] [--model <m>] [--session <id>] [--permission <mode>] [--tier <look|heavy|fast>] [--verify <command>] [--timeout <ms> | --timeout-min <min>]',
-      '  review --cwd <dir> [--engine <id>] [--model <m>] [--prompt <focus>]',
-      '  diff --cwd <dir> [--file <rel>] [--max-chars <n>]',
-      '  stop --task <taskId>',
-      '  install-sync                Sync DSH desktop/web model config into headless if missing',
-      '  dsh-desktop                 Print DSH desktop installation info as JSON'
+      '  engines                     这台电脑上谁能干活',
+      '  run --cwd <文件夹> --prompt <任务> [--worker <agy|dsh|hy4…>] [--image] [--verify <命令>] [--session <会话>] [--permission <档位>] [--timeout-min <分钟>]',
+      '  review --cwd <文件夹>        只看不改，审查当前改动',
+      '  diff --cwd <文件夹>          看改了什么',
+      '  stop --task <任务编号>       停下',
+      '  install-sync                把 dsh 里配好的模型同步给后台用'
     ].join('\n') + '\n');
     return;
   }
@@ -117,15 +110,9 @@ async function main() {
   try {
     if (cmd === 'engines') {
       const status = runner.listStatus({ forceProbe: opts.force === 'true' });
-      const compactEngines = {};
-      for (const [id, eng] of Object.entries(status.engines || {})) {
-        const { availableModels, ...restEng } = eng;
-        compactEngines[id] = {
-          ...restEng,
-          availableModelsCount: Array.isArray(availableModels) ? availableModels.length : 0
-        };
-      }
-      process.stdout.write(JSON.stringify({ ...status, engines: compactEngines }, null, 2) + '\n');
+      const workers = listWorkers(status.engines);
+      if (opts.json === 'true') process.stdout.write(JSON.stringify({ workers, settings: status.settings, stats: status.stats }, null, 2) + '\n');
+      else process.stdout.write(workers.length ? `能干活的 AI：\n${workers.map(w => `  ${w.label}${w.detail ? `（${w.detail}）` : ''}  编号 ${w.id}`).join('\n')}\n` : '还没装能干活的 AI。至少装一个：谷歌 AI（agy）或 DeepSeek（dsh）。\n');
       return;
     }
 
@@ -140,14 +127,13 @@ async function main() {
       const prompt = opts.prompt || positionals.join(' ');
       const rawTimeoutMs = opts.timeout ? Number(opts.timeout) : (opts['timeout-min'] ? Number(opts['timeout-min']) * 60_000 : undefined);
       const res = await runUntilSettled(runner, {
-        engine: opts.engine || '',
-        tier: opts.tier || '',
+        worker: opts.worker || '',
+        image: opts.image === 'true',
         preset: cmd === 'review' ? 'review' : (opts.preset || ''),
         prompt,
         cwd: opts.cwd || process.cwd(),
         role: opts.role || '',
         permission: opts.permission || '',
-        model: opts.model || '',
         reasoningEffort: opts.effort || '',
         sessionId: opts.session || opts['session-id'] || '',
         ...(opts.verify !== undefined ? { verify: opts.verify === 'true' ? '' : opts.verify } : {}),

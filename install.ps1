@@ -31,7 +31,7 @@ if ($normSrc -ieq $normDst) {
   Write-Host "[OK] 源码已在目标插件目录内，跳过文件复制: $targetDir" -ForegroundColor Green
 } else {
   New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
-  $items = @("plugin.json", "mcp_config.json", "package.json", ".claude-plugin", "README.md", "README_EN.md", "CHANGELOG.md", "LICENSE", "start.sh", "start.command", "start.cmd", "install.sh", "install.ps1", "docs", "extras", "start-web-mcp.cmd", "start-web-mcp.ps1", "start-web-mcp.sh", "assets", "lib", "scripts", "sidecars", "skills", "rules")
+  $items = @("plugin.json", "mcp_config.json", "package.json", ".claude-plugin", "README.md", "README_EN.md", "CHANGELOG.md", "LICENSE", "start.sh", "start.command", "start.cmd", "install.sh", "install.ps1", "docs", "extras", "assets", "lib", "scripts", "sidecars", "skills", "rules")
   foreach ($item in $items) {
     $srcPath = Join-Path $srcDir $item
     $dstPath = Join-Path $targetDir $item
@@ -43,6 +43,10 @@ if ($normSrc -ieq $normDst) {
         Copy-Item -Force $srcPath $dstPath
       }
     }
+  }
+  # 1.0 留下的、现在已经不用的文件
+  foreach ($old in @("start-web-mcp.cmd", "start-web-mcp.ps1", "start-web-mcp.sh", "lib\acp-client.mjs", "lib\mcp-app-bridge.min.js", "scripts\web-gateway.mjs", "scripts\web-mcp-launcher.mjs")) {
+    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $targetDir $old)
   }
   Write-Host "[OK] 插件已安装至: $targetDir" -ForegroundColor Green
 }
@@ -76,14 +80,12 @@ function Write-CmdShimUtf8NoBom([string]$cmdPath, [string]$cmdContent) {
   [System.IO.File]::WriteAllText($cmdPath, $cmdContent, (New-Object System.Text.UTF8Encoding($false)))
 }
 
-# 3. 自动补齐全局快捷入口（dsh 桌面版桥接 & cobblers-web）并探测可用 CLI
+# 3. 自动补齐全局快捷入口（dsh 桌面版桥接）并探测可用 CLI
 $npmGlobalBin = Join-Path $env:APPDATA "npm"
 if (Test-Path $npmGlobalBin) {
+  # 1.0 放的网页版入口，已经不用了
   $webCmdPath = Join-Path $npmGlobalBin "cobblers-web.cmd"
-  $cmdBootstrap = Format-CmdPath $bootstrapDst
-  $cmdWebLauncher = Format-CmdPath (Join-Path $targetDir "scripts\web-mcp-launcher.mjs")
-  $webCmdContent = "@ECHO off`r`nchcp 65001 >nul`r`nnode `"$cmdBootstrap`" `"$cmdWebLauncher`" --open %*`r`n"
-  Write-CmdShimUtf8NoBom $webCmdPath $webCmdContent
+  if ((Test-Path $webCmdPath) -and ((Get-Content -Raw -Path $webCmdPath) -match 'web-mcp-launcher')) { Remove-Item -Force $webCmdPath }
 
   $dshCmdCandidate = Join-Path $npmGlobalBin "dsh.cmd"
   $existingDsh = Get-Command dsh -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -117,7 +119,7 @@ if (Test-Path $npmGlobalBin) {
 $syncOut = & node $bootstrapDst $cliDst install-sync
 Write-Host "`n[DSH 配置检查] $syncOut" -ForegroundColor Yellow
 
-# 5. 若独立控制台 (:3899) 正在运行旧版本且无活跃任务/网页桥，自动热切换到新版
+# 5. 若独立控制台 (:3899) 正在运行旧版本且无活跃任务，自动热切换到新版
 try {
   $prevInstallDir = $env:THREE_COBBLERS_INSTALL_TARGET_DIR
   $prevConEnc = [Console]::OutputEncoding
@@ -138,12 +140,12 @@ if (isMonitorHealthCurrent(h)) {
   console.log('[独立控制台] http://127.0.0.1:' + port + '/ 已是最新 v' + h.version);
   process.exit(0);
 }
-await ensureStandaloneDashboardUrl(resolveDataDir(), { autoSpawn: true, startWebMcp: false, openBrowser: false, issueTicket: false });
+await ensureStandaloneDashboardUrl(resolveDataDir(), { autoSpawn: true, openBrowser: false, issueTicket: false });
 const after = await probeMonitorHealth(port);
 if (isMonitorHealthCurrent(after)) {
   console.log('[独立控制台] 已热重启至最新 v' + after.version + ' -> http://127.0.0.1:' + port + '/');
 } else {
-  console.log('[独立控制台] 检测到活动任务或网页桥代理仍在运行，暂跳过重启；空闲后重开面板将自动升级');
+  console.log('[独立控制台] 检测到活动任务仍在运行，暂跳过重启；空闲后重开面板将自动升级');
 }
 '@
   $recycleOut = $recycleJs | & $modernNode --input-type=module - 2>$null

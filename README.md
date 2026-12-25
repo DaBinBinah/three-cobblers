@@ -7,21 +7,20 @@
 
 最聪明的 AI 往往最贵，让它一行行写代码太浪费。
 
-所以分工：**贵的只管想和检查，便宜的动手干活，最后你来拍板。** 这个项目把这套流程做成了一个工具，装上就能用。
+所以分工：**贵的管想、管最难的部分、管检查，其余的便宜的来干，最后你拍板。** 这个项目把这套流程做成了一个工具，装上就能用。
 
-<p align="center"><img src="./assets/console.png" width="820" alt="控制台：左边是等你回答的问题，右边是成品的前后对比，下面是三个 AI 的状态" /></p>
+<p align="center"><img src="./assets/console.png" width="820" alt="控制台：左边是等你回答的问题，右边是成品的前后对比，下面是老板和员工的状态" /></p>
 <p align="center"><sub>截图里是演示数据</sub></p>
 
 ## 谁干什么
 
-| | 默认是谁 | 做什么 |
+| | 可以选谁 | 做什么 |
 | --- | --- | --- |
-| 老板 | Claude | 拆任务、写任务书、检查，不合格就退回 |
-| 员工 | Gemini（`agy`） | 网页外观、配图、动画 |
-| 员工 | DeepSeek（`dsh`） | 写代码、跑测试、整理数据 |
+| 老板 | Claude（默认）、反重力 | 拆任务、做最难的部分、检查，不合格就退回 |
+| 员工 | 谷歌 AI、DeepSeek、混元 Hy4 等 | 干大部分的活 |
 | 你 | 你 | 说要什么，看成品，拍板 |
 
-每个位置都能换人，例如换成 Codex、Cursor、Kimi、Qwen。
+谁当老板、谁来干活，**每个项目开工时由你指定**，中途也能换。
 
 ## 工作流
 
@@ -40,7 +39,7 @@ flowchart LR
 
 先装好 [Node.js](https://nodejs.org) 20 以上、[Git](https://git-scm.com)、Claude Code，再至少装一个员工：
 
-**Gemini**：装完运行一次 `agy`，登录。
+**谷歌 AI**：能写代码，也能生成图片。装完运行一次 `agy`，登录。
 
 ```bash
 # macOS / Linux
@@ -49,7 +48,7 @@ curl -fsSL https://antigravity.google/cli/install.sh | bash
 irm https://antigravity.google/cli/install.ps1 | iex
 ```
 
-**DeepSeek**：需要 Node 24.22.3 以上。装完运行 `dsh web`，配好模型。
+**DeepSeek**：需要 Node 24.22.3 以上。装完运行 `dsh web`，配好模型；混元 Hy4 等别的模型也在这里加。
 
 ```bash
 npm install -g @deepseek-ai/dsh
@@ -73,17 +72,18 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 重新打开 Claude Code，直接说：
 
-> 用三个臭皮匠帮我做一个活动报名页，手机上也能用。先做一小块样品给我看。
+> 用三个臭皮匠帮我做一个活动报名页，手机上也能用。让谷歌 AI 来干活，先做一小块样品给我看。
 
 想看进度、拍板，运行 `cobblers` 打开控制台。
 
 ## 先知道这几点
 
-- 这是 1.0 版。Gemini（`agy`）这条线只用模拟程序测过，**还没用真账号跑过**。
+- 谷歌 AI 已经用真账号跑通过一个小任务：派活、自动检查、退回再改。**完整的大项目还没从头到尾跑过**。
+- 混元 Hy4 等模型要先在 `dsh` 里配好。这条路按 `dsh` 的规则接好了，**还没实测过**。
 - 能省多少看项目，没法打包票。
 - 没有统计，也没有我们的服务器。但派给哪家 AI 的内容，会发给那家 AI。
 
-权限、命令行、支持的 AI、网页版接入、测试情况和常见问题，见 [详细说明](./docs/details.md)。
+权限、命令行、支持的 AI、测试情况和常见问题，见 [详细说明](./docs/details.md)。
 
 ## 许可证
 

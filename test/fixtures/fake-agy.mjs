@@ -16,8 +16,14 @@ const resumed = argv.includes('--conversation');
 const id = resumed ? argv[argv.indexOf('--conversation') + 1] : `conv-${process.pid}`;
 const say = o => console.log(JSON.stringify(o));
 const step = (i, type, state, extra = {}) => say({ event: 'step_update', conversation_id: id, step_update: { step_index: i, step_type: type, state, ...extra } });
-const usage = { input_tokens: 1000, cache_read_tokens: 800, output_tokens: 50, thinking_tokens: 20, total_tokens: 1050 };
-const end = (response, extra = {}) => { say({ event: 'result', conversation_id: id, result: { conversation_id: id, status: 'SUCCESS', response, finished_reason: 'completed', usage, ...extra } }); process.exit(extra.status === 'ERROR' ? 1 : 0); };
+// 和真的一样：每一步报自己的用量，最后报整个对话的累计
+const once = { input_tokens: 200, cache_read_tokens: 800, output_tokens: 50, thinking_tokens: 20, total_tokens: 250 };
+const usage = resumed ? Object.fromEntries(Object.entries(once).map(([k, v]) => [k, v * 2])) : once;
+const end = (response, extra = {}) => {
+  step(9, 'agent_response', 'DONE', { usage: once });
+  say({ event: 'result', conversation_id: id, result: { conversation_id: id, status: 'SUCCESS', response, finished_reason: 'completed', usage, ...extra } });
+  process.exit(extra.status === 'ERROR' ? 1 : 0);
+};
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const has = w => prompt.includes('#' + w);
 

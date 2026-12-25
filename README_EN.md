@@ -5,7 +5,7 @@
   <p><a href="./README.md">简体中文</a> · <a href="./README_EN.md"><strong>English</strong></a></p>
 </div>
 
-The smartest AI is usually the most expensive one. Three Cobblers lets it do only what it is best at: planning the work and checking the result. The hands-on work goes to cheaper AI CLIs on your own computer. You look at the result in a plain-language console and click accept, send back, or restore.
+The smartest AI is usually the most expensive one. Three Cobblers lets it do only what it is best at: planning, the hardest parts, and checking the result. Most of the hands-on work goes to a cheaper AI on your own computer. You look at the result in a plain-language console and click accept, send back, or restore.
 
 The name comes from a Chinese saying: three humble cobblers together match one mastermind. The console interface is in Chinese for now.
 
@@ -14,18 +14,17 @@ The name comes from a Chinese saying: three humble cobblers together match one m
 
 ## Who does what
 
-| | Default | Job |
+| | Who it can be | Job |
 | --- | --- | --- |
-| Brain | Claude (Claude Code) | Splits the work, writes briefs, checks every batch |
-| Visuals | Gemini (`agy`) | Page design, images, animation |
-| Legwork | DeepSeek (`dsh`) | Code, tests, data cleaning, first drafts |
+| Boss | Claude (default) or Antigravity | Splits the work, does the hardest parts, checks every batch |
+| Worker | Google AI (`agy`), or DeepSeek, Hunyuan Hy4 and others through `dsh` | Does most of the work |
 | You | You | Say what you want, look at the result, decide |
 
-Every seat can be swapped. Brains: Claude Code, Antigravity, Cursor, any MCP client, or ChatGPT / Gemini on the web. Workers: `agy`, `dsh`, `codex`, `claude`, `pi`, `opencode`, `gemini`, or any ACP agent.
+You pick the boss and the worker for each project when it starts, and can change them later. If the worker cannot generate images, image jobs go to Google AI.
 
 ## Install
 
-You need Node.js 20+ (24.22.3+ for `dsh`), Git, one brain, and at least one worker.
+You need Node.js 20+ (24.22.3+ for `dsh`), Git, one boss, and at least one worker.
 
 ```bash
 git clone https://github.com/DaBinBinah/three-cobblers.git
@@ -49,7 +48,6 @@ Run `cobblers` to open the console. Then tell Claude Code: "Use three-cobblers t
 - **Project lock**: only one AI edits a folder at a time. Later jobs queue.
 - **No commits by workers** by default.
 - **Human in the loop**: `cobblers_plan`, `cobblers_review`, and `cobblers_ask` put progress, before/after cards, and questions in the console.
-- **Web access is off by default**. When you turn it on, it needs a key and is limited to the folder you pick.
 
 ## MCP config for other clients
 
@@ -66,7 +64,7 @@ Run `cobblers` to open the console. Then tell Claude Code: "Use three-cobblers t
 
 ## Test status
 
-Tested on macOS (Node 24): the 37-section self-test and 18 flow and gateway tests. Tested on Linux: the 37-section self-test, end-to-end flow tests, web gateway security tests, and the real `dsh` program against a fake model. `agy` was only tested against a stand-in that follows its published protocol, not with a real account. Windows has only the GitHub Actions workflow, which runs the tests on all three systems; it has not been tried on a real PC.
+Tested on macOS (Node 24): the 26-part self-test, 20 flow and tool tests, and the main console buttons in a real browser. Google AI (`agy`) ran one small job with a real account: dispatch, automatic check, and rework. No full project has been run end to end yet. DeepSeek (`dsh`) was tested with its real program against a fake model in 1.0, and has not been retested since the 1.1 rewrite. Hunyuan Hy4 and other models through `dsh` are untested. Linux and Windows are covered only by the GitHub Actions workflow.
 
 ```bash
 npm test

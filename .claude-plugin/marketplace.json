@@ -8,7 +8,7 @@
     {
       "name": "three-cobblers",
       "source": "./",
-      "description": "一个动脑，两个干活，你来拍板。让 Claude 当指挥，把画面活派给 Gemini、代码活派给 DeepSeek（都能换），带一个普通人看得懂的控制台。"
+      "description": "贵的 AI 当老板，便宜的 AI 当员工，你来拍板。老板是 Claude 或反重力，员工是谷歌 AI、DeepSeek、混元 Hy4 等，每个项目由你指定。带一个普通人看得懂的控制台。"
     }
   ]
 }

@@ -10,7 +10,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
@@ -18,10 +18,8 @@ import {
   buildEngineLaunch,
   buildSpawnSpec,
   captureWorkspaceSnapshot,
-  checkPermissionCapability,
   detectAllEngines,
   diffWorkspaceSnapshots,
-  ENGINE_CAPABILITIES,
   findBinaryOnPath,
   findDshDesktopInstallation,
   findNodeExecutable,
@@ -30,19 +28,14 @@ import {
   inspectWorkspaceDiff,
   parseDshModelOverride,
   parseDshModelsCatalog,
-  readClaudeSanitizedBaseUrlOverride,
   readDshAvailableModels,
   readVersionFromPackageJson,
-  resolveAcpLaunch,
   resolveDshReasoningEffort,
   resolveWindowsCmdShim,
   syncDshHeadlessConfig
 } from '../lib/adapters.mjs';
 import {
-  buildRoutingPolicy,
-  buildRoutingRulesMarkdown,
   clearFinishedTasks,
-  consumeDashboardTicket,
   getStatePaths,
   getTask,
   getUsageStats,
@@ -54,16 +47,14 @@ import {
   reconcileStaleTasks,
   recordTaskStats,
   resetUsageStats,
-  syncRoutingRuleFile,
   upsertTask,
   VALID_DSH_EFFORTS,
   withStoreLock,
   writeSettings
 } from '../lib/store.mjs';
-import { isPermissionAllowedInWorkspaceWrite, isWithinWorkspace } from '../lib/acp-client.mjs';
-import { clampMcpWaitMs, createCliBridgeRunner, DEFAULT_TIMEOUT_MS, DEFAULT_WAIT_MS, detectAskMainSignal, detectEscalationSignal, IDE_MCP_MAX_WAIT_MS, isRecoverableStreamDrop, MAX_TIMEOUT_MS, MAX_WAIT_MS, normalizeWorkerEnv, WEB_DEFAULT_WAIT_MS } from '../lib/runner.mjs';
+import { clampMcpWaitMs, createCliBridgeRunner, DEFAULT_TIMEOUT_MS, DEFAULT_WAIT_MS, detectAskMainSignal, IDE_MCP_MAX_WAIT_MS, isRecoverableStreamDrop, MAX_TIMEOUT_MS, MAX_WAIT_MS, normalizeWorkerEnv } from '../lib/runner.mjs';
 import { createBridgeMcpServer, createStdioFrameParser, isMonitorHealthCurrent, probeMonitorHealth, TOOLS } from './cli-bridge-mcp.mjs';
-import { renderHtml, startMonitorServer } from '../sidecars/monitor/main.mjs';
+import { startMonitorServer } from '../sidecars/monitor/main.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, '..');
@@ -84,6 +75,20 @@ function rawHttpRequest({ port, method = 'GET', path = '/', headers = {}, body =
 
 const tempRoot = mkdtempSync(join(tmpdir(), 'three-cobblers-selftest-'));
 const dataDir = join(tempRoot, 'data');
+const routeDataDir = join(tempRoot, 'route-data');
+
+// 用假的 agy 走完整流程，不联网、不花钱
+const mockBin = join(tempRoot, 'mock-bin');
+mkdirSync(mockBin);
+const fakeAgy = join(PLUGIN_ROOT, 'test', 'fixtures', 'fake-agy.mjs');
+if (process.platform === 'win32') {
+  writeFileSync(join(mockBin, 'agy.cmd'), `@echo off\r\n"${process.execPath}" "${fakeAgy}" %*\r\n`);
+} else {
+  writeFileSync(join(mockBin, 'agy'), `#!/bin/sh\nexec "${process.execPath}" "${fakeAgy}" "$@"\n`);
+  chmodSync(join(mockBin, 'agy'), 0o755);
+}
+process.env.PATH = `${mockBin}${delimiter}${process.env.PATH || ''}`;
+if (process.platform === 'win32') process.env.Path = process.env.PATH;
 
 try {
   // 1. Persistent Token & Cost Ledger + Anti-regression
@@ -132,83 +137,7 @@ try {
   const resetSt = resetUsageStats(dataDir);
   assert.equal(resetSt.allTime.tasks, 0);
 
-  // 2. All 6 CLI launch specs + Gemini & Claude JSON event parsing (regression tests)
-  const codexResume = buildEngineLaunch({
-    engine: 'codex', binPath: 'codex.exe', prompt: 'fix', cwd: tempRoot, sessionId: 't1', model: 'gpt-5', permission: 'full-access'
-  });
-  assert.deepEqual(codexResume.args, [
-    'exec', 'resume', '--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', '-m', 'gpt-5', 't1', '-'
-  ]);
-
-  const claudeRun = buildEngineLaunch({ engine: 'claude', binPath: 'claude.exe', prompt: 'test', cwd: tempRoot });
-  assert.ok(claudeRun.args.includes('--permission-prompts') && claudeRun.args.includes('auto'));
-
-  const piRo = buildEngineLaunch({ engine: 'pi', binPath: 'pi.exe', prompt: 'check', cwd: tempRoot, permission: 'read-only' });
-  assert.ok(piRo.args.includes('--no-mcp'));
-
-  const opencodeMultiline = buildEngineLaunch({
-    engine: 'opencode', binPath: 'opencode.exe', prompt: 'line1\nline2', cwd: tempRoot, permission: 'full-access', tempDir: join(tempRoot, 'tmp')
-  });
-  assert.ok(opencodeMultiline.args.includes('--auto'));
-  assert.ok(opencodeMultiline.args.includes('--file'));
-  assert.ok(opencodeMultiline.cleanupFile && existsSync(opencodeMultiline.cleanupFile));
-
-  const opencodeCmdMultiline = buildEngineLaunch({
-    engine: 'opencode', binPath: 'opencode.cmd', prompt: 'first\nsecond', cwd: tempRoot, tempDir: join(tempRoot, 'tmp')
-  });
-  assert.ok(!opencodeCmdMultiline.args.join(' ').includes('\n'), 'Windows .cmd fallback must never pass raw newlines in cmdline args');
-  assert.ok(opencodeCmdMultiline.args.join(' ').includes('--file'));
-
-  const geminiRun = buildEngineLaunch({
-    engine: 'gemini', binPath: 'gemini.exe', prompt: 'refactor', cwd: tempRoot, model: 'gemini-2.5-pro', sessionId: 'g-1'
-  });
-  assert.deepEqual(geminiRun.args, [
-    '--output-format', 'stream-json', '--approval-mode', 'yolo', '-m', 'gemini-2.5-pro', '--resume', 'g-1',
-    '-p', 'Follow the task instructions provided via stdin.'
-  ]);
-
-  const gTask = { step: 0, phase: 'starting', usage: {}, timeline: [], touchedFiles: [], finalText: '' };
-  applyEngineJsonEvent('gemini', { type: 'init', session_id: 'gem_123', model: 'gemini-2.5-pro' }, gTask);
-  applyEngineJsonEvent('gemini', { type: 'tool_use', tool_name: 'read_file', parameters: { file_path: 'readonly.js' } }, gTask);
-  applyEngineJsonEvent('gemini', { type: 'tool_use', tool_name: 'write_file', parameters: { file_path: 'a.js' } }, gTask);
-  applyEngineJsonEvent('gemini', { type: 'message', role: 'assistant', delta: true, content: 'Hello ' }, gTask);
-  applyEngineJsonEvent('gemini', { type: 'message', role: 'assistant', delta: true, content: 'Gemini' }, gTask);
-  applyEngineJsonEvent('gemini', { type: 'result', status: 'success', stats: { input_tokens: 5000, output_tokens: 120, cached: 4500, total_cost_usd: 0.002 } }, gTask);
-  assert.equal(gTask.sessionId, 'gem_123');
-  assert.equal(gTask.finalText, 'Hello Gemini');
-  assert.equal(gTask.usage.inputTokens, 500, 'Gemini input_tokens includes cached; uncached input must be 5000 - 4500 = 500');
-  assert.equal(gTask.usage.cacheHitPercent, 90);
-  assert.equal(gTask.usage.costUsd, 0.002);
-  assert.deepEqual(gTask.touchedFiles, ['a.js'], 'read_file must NOT pollute touchedFiles');
-
-  // 3. Claude Code stream-json anti-double-counting + cache_creation + total_cost_usd
-  const cTask = { step: 0, phase: 'starting', usage: {}, timeline: [], touchedFiles: [], finalText: '' };
-  applyEngineJsonEvent('claude', {
-    type: 'assistant',
-    session_id: 'cl_1',
-    message: {
-      model: 'claude-sonnet-4',
-      usage: { input_tokens: 200, cache_creation_input_tokens: 300, cache_read_input_tokens: 4500, output_tokens: 100 },
-      content: [
-        { type: 'tool_use', name: 'Read', input: { file_path: 'ignore_me.ts' } },
-        { type: 'tool_use', name: 'Edit', input: { file_path: 'src/app.ts' } }
-      ]
-    }
-  }, cTask);
-  applyEngineJsonEvent('claude', {
-    type: 'result',
-    total_cost_usd: 0.0123,
-    usage: { input_tokens: 200, cache_creation_input_tokens: 300, cache_read_input_tokens: 4500, output_tokens: 100 },
-    result: 'Done!'
-  }, cTask);
-  assert.equal(cTask.usage.inputTokens, 500, 'Claude result must NOT double-count assistant usage');
-  assert.equal(cTask.usage.cacheReadTokens, 4500);
-  assert.equal(cTask.usage.outputTokens, 100);
-  assert.equal(cTask.usage.cacheHitPercent, 90);
-  assert.equal(cTask.usage.costUsd, 0.0123);
-  assert.deepEqual(cTask.touchedFiles, ['src/app.ts']);
-
-  // 4. DSH large YAML sync & backup
+  // 2. DSH large YAML sync & backup
   const fakeHome = join(tempRoot, 'home');
   mkdirSync(join(fakeHome, '.dsh', 'profiles', 'desktop'), { recursive: true });
   mkdirSync(join(fakeHome, '.dsh', 'profiles', 'headless'), { recursive: true });
@@ -219,7 +148,7 @@ try {
   assert.equal(syncDshHeadlessConfig(fakeHome).ok, true);
   assert.ok(existsSync(join(fakeHome, '.dsh', 'profiles', 'headless', 'cordis.patch.yml.bak')));
 
-  // 5. Workspace diff tool (staged + unstaged + untracked + unborn HEAD)
+  // 3. Workspace diff tool (staged + unstaged + untracked + unborn HEAD)
   const unbornDir = join(tempRoot, 'unborn-repo');
   mkdirSync(unbornDir, { recursive: true });
   spawnSync('git', ['init'], { cwd: unbornDir, windowsHide: true });
@@ -251,7 +180,7 @@ try {
   assert.ok(diffRes.diff.includes('+line2') && diffRes.diff.includes('+staged-val'));
   assert.ok(diffRes.diff.includes('+new') && diffRes.diff.includes('+你好UTF8'), 'inspectWorkspaceDiff must include untracked new file content');
 
-  // 6. Runner strict validation (reject unknown engine & permission typos)
+  // 4. Runner strict validation (reject unknown engine & permission typos)
   const runner = createCliBridgeRunner({ dataDir });
   const badEng = await runner.runTask({ engine: 'deepseek-typo', prompt: 'hi', cwd: gitDir });
   assert.equal(badEng.ok, false);
@@ -261,7 +190,7 @@ try {
   assert.equal(badPerm.code, 'invalid-permission');
   runner.shutdown();
 
-  // 7. Monitor UI <script> syntax + iframe-safe UI + Security + API boundaries
+  // 5. Monitor UI <script> syntax + iframe-safe UI + Security + API boundaries
   const mon = await startMonitorServer({ port: 0, token: '', dataDir });
   try {
     const homeRes = await rawHttpRequest({ port: mon.port, method: 'GET', path: '/' });
@@ -271,17 +200,8 @@ try {
     assert.ok(!/\bconfirm\s*\(/.test(homeScript) && homeScript.includes('execCommand'), '首页也要能在 IDE 的嵌入页里用');
     assert.equal((await rawHttpRequest({ port: mon.port, method: 'GET', path: '/api/console' })).status, 401);
     assert.equal((await rawHttpRequest({ port: mon.port, method: 'GET', path: '/api/image?task=x' })).status, 401);
-    const htmlRes = await rawHttpRequest({ port: mon.port, method: 'GET', path: '/pro' });
-    assert.equal(htmlRes.status, 200);
-    assert.equal(htmlRes.headers['cache-control'], 'no-store');
-    const scriptMatch = htmlRes.body.match(/<script>([\s\S]*?)<\/script>/);
-    assert.ok(scriptMatch, 'Monitor HTML must contain inline <script>');
-    // Throws SyntaxError immediately if any template-literal backslash or JS syntax breaks!
-    new Function(scriptMatch[1]);
-    assert.ok(!/\bconfirm\s*\(/.test(scriptMatch[1]), 'Monitor script must not use window.confirm() (blocked in sandboxed iframes)');
-    assert.ok(scriptMatch[1].includes('execCommand'), 'Monitor script must provide clipboard fallback for sandboxed iframes');
-    assert.ok(!scriptMatch[1].includes('还有 '), 'Model dropdown must render all local models in full without .slice(0, 80) truncation');
-    assert.ok(htmlRes.body.includes('slot-heavy-input') && htmlRes.body.includes('slot-fast-input') && htmlRes.body.includes('export-web-prompt-btn'));
+    assert.equal(homeRes.headers['cache-control'], 'no-store');
+    assert.equal((await rawHttpRequest({ port: mon.port, method: 'GET', path: '/pro', headers: { 'x-sidecar-token': mon.token } })).status, 404);
 
     assert.equal((await rawHttpRequest({ port: mon.port, method: 'GET', path: '/api/status' })).status, 401);
     assert.equal((await rawHttpRequest({
@@ -307,7 +227,7 @@ try {
     const noCwdRes = await rawHttpRequest({
       port: mon.port, method: 'POST', path: '/api/run',
       headers: { 'x-sidecar-token': mon.token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ engine: 'dsh', prompt: '你好世界中文测试' })
+      body: JSON.stringify({ worker: 'dsh', prompt: '你好世界中文测试' })
     });
     assert.equal(noCwdRes.status, 400);
     assert.equal(JSON.parse(noCwdRes.body).code, 'invalid-cwd');
@@ -324,30 +244,15 @@ try {
     await mon.close();
   }
 
-  // 8. MCP server handlers (cli_workspace_diff + non-DSH defaultEngine switch)
+  // 6. MCP server handlers (cli_workspace_diff)
   const mcp = createBridgeMcpServer({ dataDir });
   const mcpDiff = await mcp.handleToolCall('cli_workspace_diff', { cwd: gitDir });
   assert.equal(mcpDiff.isError, false);
   assert.ok(JSON.parse(mcpDiff.content[0].text).diff.includes('+line2'));
 
-  const mcpSwitch = await mcp.handleToolCall('cli_sync_dsh_config', { defaultEngine: 'codex' });
-  assert.equal(mcpSwitch.isError, false);
-  const switchBody = JSON.parse(mcpSwitch.content[0].text);
-  assert.equal(switchBody.settings.defaultEngine, 'codex');
-  assert.equal(switchBody.dshSync, undefined, 'Switching defaultEngine alone must not trigger unwanted DSH sync');
   mcp.shutdown();
 
-  // 9. Web MCP launcher dry-run (including directory path containing a comma!)
-  const commaDir = join(tempRoot, 'proj, 2026');
-  mkdirSync(commaDir, { recursive: true });
-  const dry = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'web-mcp-launcher.mjs'), '--workspace', commaDir, '--dry-run'], {
-    encoding: 'utf8',
-    windowsHide: true
-  });
-  assert.equal(dry.status, 0);
-  assert.ok(dry.stdout.includes('proj, 2026'), 'Workspace path containing a comma must be preserved intact');
-
-  // 10. Windows .cmd wrapper direct native .exe & Codex unwrap (zero conhost flash!)
+  // 7. Windows .cmd wrapper direct native .exe (zero conhost flash!)
   const fakeBinDir = join(tempRoot, 'fake-npm');
   mkdirSync(join(fakeBinDir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin'), { recursive: true });
   writeFileSync(join(fakeBinDir, 'node_modules', '@anthropic-ai', 'claude-code', 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.9.9' }), 'utf8');
@@ -364,39 +269,19 @@ try {
     assert.equal(readVersionFromPackageJson(fakeClaudeCmd), '2.9.9');
   }
 
-  // Codex .cmd -> codex.js -> native codex.exe direct unwrap
-  const fakeCodexTriple = process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
-  const fakeCodexPkg = process.arch === 'arm64' ? 'codex-win32-arm64' : 'codex-win32-x64';
-  const fakeCodexJs = join(fakeBinDir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-  const fakeCodexNativeExe = join(fakeBinDir, 'node_modules', '@openai', 'codex', 'node_modules', '@openai', fakeCodexPkg, 'vendor', fakeCodexTriple, 'bin', 'codex.exe');
-  mkdirSync(dirname(fakeCodexJs), { recursive: true });
-  mkdirSync(dirname(fakeCodexNativeExe), { recursive: true });
-  writeFileSync(join(fakeBinDir, 'node_modules', '@openai', 'codex', 'package.json'), JSON.stringify({ name: '@openai/codex', version: '0.999.0' }), 'utf8');
-  writeFileSync(fakeCodexJs, '// stub', 'utf8');
-  writeFileSync(fakeCodexNativeExe, 'stub', 'utf8');
-  const fakeCodexCmd = join(fakeBinDir, 'codex.cmd');
-  writeFileSync(join(fakeBinDir, 'node.exe'), 'stub', 'utf8');
-  writeFileSync(fakeCodexCmd, '@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (SET "_prog=%dp0%\\node.exe")\r\n"%_prog%" "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n', 'utf8');
-
-  if (process.platform === 'win32') {
-    const codexSpec = buildSpawnSpec(fakeCodexCmd, ['--version']);
-    assert.equal(codexSpec.command, fakeCodexNativeExe, 'Codex must unwrap directly to native codex.exe to prevent conhost.exe flash');
-    assert.equal(codexSpec.extraEnv?.CODEX_MANAGED_BY_NPM, '1');
-    assert.equal(readVersionFromPackageJson(fakeCodexCmd), '0.999.0');
-    assert.equal(findBinaryOnPath('claude', fakeBinDir), fakeClaudeCmd);
-  }
+  if (process.platform === 'win32') assert.equal(findBinaryOnPath('claude', fakeBinDir), fakeClaudeCmd);
 
   const cmdSpec = buildSpawnSpec('C:\\fake\\dsh.cmd', ['--profile', 'headless']);
   assert.equal(cmdSpec.useShell, false);
 
-  // 11. Zero-subprocess detectAllEngines performance (< 500ms, zero child processes)
+  // 8. Zero-subprocess detectAllEngines performance (< 500ms, zero child processes)
   const t0 = Date.now();
   const detected = detectAllEngines({ force: false });
   const elapsed = Date.now() - t0;
-  assert.ok(detected && detected.dsh && detected.codex);
+  assert.ok(detected && detected.dsh && detected.agy);
   assert.ok(elapsed < 500, `detectAllEngines() should be pure in-process (<500ms), took ${elapsed}ms`);
 
-  // 12. Dual-framing MCP stdio parser (Content-Length + NDJSON + multi-byte UTF-8 split)
+  // 9. Dual-framing MCP stdio parser (Content-Length + NDJSON + multi-byte UTF-8 split)
   const parsedFrames = [];
   const frameParser = createStdioFrameParser((jsonStr, isCl) => {
     parsedFrames.push({ obj: JSON.parse(jsonStr), isCl });
@@ -418,22 +303,7 @@ try {
   assert.equal(ndFrames.length, 1);
   assert.equal(ndFrames[0].isCl, false);
 
-  // 13. Codex inputIncludesCache math + no duplicate item.started + turn.failed + OpenCode error
-  const cxTask = { step: 0, phase: 'starting', usage: {}, timeline: [], touchedFiles: [], finalText: '' };
-  applyEngineJsonEvent('codex', { type: 'item.started', item: { type: 'reasoning', text: 'think' } }, cxTask);
-  applyEngineJsonEvent('codex', { type: 'item.completed', item: { type: 'reasoning', text: 'think' } }, cxTask);
-  assert.equal(cxTask.timeline.length, 1, 'Codex reasoning must not duplicate across item.started & item.completed');
-  applyEngineJsonEvent('codex', { type: 'turn.completed', usage: { input_tokens: 10_000, cached_input_tokens: 9_000, output_tokens: 250 } }, cxTask);
-  assert.equal(cxTask.usage.inputTokens, 1_000, 'Codex uncached input must subtract cached_input_tokens');
-  assert.equal(cxTask.usage.cacheHitPercent, 90);
-  applyEngineJsonEvent('codex', { type: 'turn.failed', error: { message: 'quota exceeded' } }, cxTask);
-  assert.equal(cxTask.error, 'quota exceeded');
-
-  const ocTask = { step: 0, phase: 'starting', usage: {}, timeline: [], touchedFiles: [], finalText: '' };
-  applyEngineJsonEvent('opencode', { type: 'error', error: { data: { message: 'bad api key' } } }, ocTask);
-  assert.equal(ocTask.error, 'bad api key');
-
-  // 14. Corrupt stats.json / state.json automatic .bak shadow recovery + terminal anti-resurrection
+  // 10. Corrupt stats.json / state.json automatic .bak shadow recovery + terminal anti-resurrection
   const bakDir = join(tempRoot, 'bak-test');
   upsertTask({
     id: 'dsh_done_1',
@@ -457,8 +327,9 @@ try {
   assert.equal(recoveredStats.allTime.tasks, 1, 'stats.json must recover from .bak when primary is corrupted');
   assert.equal(recoveredStats.allTime.cacheReadTokens, 9000);
 
-  // 15. Paired runtime-js .cmd shim + DSH --patch model/effort override + catalog parser
+  // 11. Paired runtime-js .cmd shim + DSH --patch model/effort override + catalog parser
   const fakeNode24 = join(fakeBinDir, 'node.exe');
+  writeFileSync(fakeNode24, 'stub', 'utf8');
   const fakeDshPkgDir = join(fakeBinDir, 'dsh-pkg');
   mkdirSync(join(fakeDshPkgDir, 'lib'), { recursive: true });
   writeFileSync(join(fakeDshPkgDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.2-test' }), 'utf8');
@@ -507,59 +378,7 @@ try {
   const patchText = spawnSync(process.execPath, ['-e', `console.log(require('fs').readFileSync(${JSON.stringify(dshPatchLaunch.cleanupFile)}, 'utf8'))`], { encoding: 'utf8' }).stdout;
   assert.ok(patchText.includes('provider: "wb"') && patchText.includes('model: "cn:glm-5.3"') && patchText.includes('reasoningEffort: "high"'));
 
-  // 16. Smart routing modes, tier validation, per-engine model persistence & MCP compact list
-  const routeDataDir = join(tempRoot, 'route-data');
-  const tempRulesFile = join(tempRoot, 'AGENTS.test.md');
-  const savedCfg = writeSettings({
-    routingMode: 'smart',
-    fastEngine: 'dsh',
-    heavyEngine: 'codex',
-    dshReasoningEffort: 'medium',
-    engineModels: { dsh: 'wb::cn:glm-5.3', codex: 'gpt-5.6-sol' }
-  }, routeDataDir, { rulesPath: tempRulesFile });
-  assert.equal(savedCfg.routingMode, 'smart');
-  assert.equal(savedCfg.fastEngine, 'dsh');
-  assert.equal(savedCfg.heavyEngine, 'codex');
-  assert.equal(savedCfg.engineModels.dsh, 'wb::cn:glm-5.3');
-  assert.deepEqual(savedCfg.favoriteModels.dsh, ['wb::cn:glm-5.3']);
-  assert.ok(existsSync(tempRulesFile));
-  assert.ok(buildRoutingRulesMarkdown(savedCfg).includes('tier: "fast"') && buildRoutingRulesMarkdown(savedCfg).includes('codex'));
-  assert.ok(buildRoutingRulesMarkdown({ routingMode: 'manual', defaultEngine: 'dsh' }).includes('仅手动派发'));
-
-  // Clearing an engine model resets it while keeping favorites
-  const clearedCfg = writeSettings({ engineModels: { dsh: '' } }, routeDataDir);
-  assert.equal(clearedCfg.engineModels.dsh, undefined);
-  assert.deepEqual(clearedCfg.favoriteModels.dsh, ['wb::cn:glm-5.3']);
-  assert.equal(readSettings(routeDataDir).heavyEngine, 'codex');
-
-  const r2 = createCliBridgeRunner({ dataDir: routeDataDir });
-  const badTier = await r2.runTask({ tier: 'ultra-invalid', prompt: 'hi', cwd: gitDir });
-  assert.equal(badTier.ok, false);
-  assert.equal(badTier.code, 'invalid-tier');
-  const st2 = r2.listStatus({ forceProbe: false });
-  assert.equal(st2.routing.mode, 'smart');
-  assert.equal(st2.engines.codex.configuredModel, 'gpt-5.6-sol');
-  r2.shutdown();
-
-  const mcp2 = createBridgeMcpServer({ dataDir: routeDataDir });
-  const mcpCfgRes = await mcp2.handleToolCall('cli_sync_dsh_config', {
-    routingMode: 'delegate',
-    engineModels: { pi: 'custom/deepseek-v4.1-flash' }
-  });
-  assert.equal(mcpCfgRes.isError, false);
-  const mcpCfgParsed = JSON.parse(mcpCfgRes.content[0].text);
-  assert.equal(mcpCfgParsed.settings.routingMode, 'delegate');
-  assert.equal(mcpCfgParsed.dshSync, undefined);
-  const mcpListRes = await mcp2.handleToolCall('cli_list_engines', {});
-  const mcpListParsed = JSON.parse(mcpListRes.content[0].text);
-  assert.equal(mcpListParsed.engines.dsh.availableModels, undefined, 'MCP list must omit bulky full availableModels array');
-  assert.equal(typeof mcpListParsed.engines.dsh.availableModelsCount, 'number');
-  mcp2.shutdown();
-
-  // Sync live plugin AGENTS.md rule file test helper
-  syncRoutingRuleFile({ routingMode: 'smart', defaultEngine: 'dsh' }, tempRulesFile);
-
-  // 17. Non-Git folder fallback (e.g. Desktop) + In-flight duplicate runTask deduplication
+  // 12. Non-Git folder fallback (e.g. Desktop) + In-flight duplicate runTask deduplication
   const nonGitDir = join(tempRoot, 'desktop-like');
   mkdirSync(nonGitDir, { recursive: true });
   writeFileSync(join(nonGitDir, 'demo.html'), '<h1>ok</h1>', 'utf8');
@@ -568,71 +387,7 @@ try {
   assert.equal(nonGitRes.isGitRepo, false);
   assert.ok(Array.isArray(nonGitRes.recentFiles) && nonGitRes.recentFiles.some(f => f.name === 'demo.html'));
 
-  // 18. Orchestrator Unified Executor Continuity + Escalation Signal + Same-Engine Sub-Model Split
-  assert.equal(detectEscalationSignal('[ESCALATE_TO_MAIN] 需要主脑介入架构冲突'), true);
-  assert.equal(detectEscalationSignal('normal completion output'), false);
-
-  const unifiedPol = buildRoutingPolicy({ routingMode: 'smart', defaultEngine: 'dsh', engineModels: { dsh: 'wb::cn:deepseek-v4.1' } });
-  assert.equal(unifiedPol.unifiedExecutor, true, 'Default smart mode must unify onto single compiler + model for KV cache continuity');
-  assert.ok(unifiedPol.summary.includes('主从协同') && unifiedPol.webPrompt.includes('严禁同一任务混用两个编译器'));
-  assert.ok(unifiedPol.webPrompt.includes('严禁停下来反问用户'));
-  const smartRulesMd = buildRoutingRulesMarkdown({ routingMode: 'smart', defaultEngine: 'dsh' });
-  assert.ok(smartRulesMd.includes('单编译器同会话铁律'));
-  assert.ok(smartRulesMd.includes('小问题主模型直接改') && smartRulesMd.includes('大问题直接打回原会话'));
-
-  const splitModelCfg = writeSettings({
-    routingMode: 'smart',
-    defaultEngine: 'dsh',
-    fastEngine: '',
-    heavyEngine: '',
-    fastModel: 'wb::cn:step-3.5-flash',
-    heavyModel: 'wb::cn:deepseek-v4.1',
-    autoEscalate: true
-  }, routeDataDir);
-  const splitPol = buildRoutingPolicy(splitModelCfg);
-  assert.equal(splitPol.unifiedExecutor, false);
-  assert.ok(splitPol.summary.includes('wb::cn:step-3.5-flash') && splitPol.summary.includes('wb::cn:deepseek-v4.1'));
-
-  // 19. MCP App Global Left-Sidebar Entrypoint + Self-Contained CSP-Safe UI Resource + App RPC
-  const appReplies = [];
-  const mcpAppSrv = createBridgeMcpServer({ dataDir: routeDataDir, send: msg => appReplies.push(msg) });
-  await mcpAppSrv.dispatchMessage({ jsonrpc: '2.0', id: 101, method: 'initialize', params: { protocolVersion: '2025-03-26' } });
-  assert.ok(appReplies[0]?.result?.capabilities?.resources, 'initialize must declare resources capability for MCP App');
-
-  await mcpAppSrv.dispatchMessage({ jsonrpc: '2.0', id: 102, method: 'tools/list' });
-  const appTools = appReplies[1]?.result?.tools || [];
-  const dashTool = appTools.find(t => t.name === 'cobblers_dashboard');
-  const rpcTool = appTools.find(t => t.name === 'cobblers_app_api');
-  assert.ok(dashTool && dashTool._meta?.ui?.resourceUri === 'ui://cobblers/app.html');
-  assert.deepEqual(dashTool._meta?.['com.google.antigravity/ui']?.entrypoints, [
-    { type: 'aux_pane', title: '三个臭皮匠控制台' },
-    { type: 'global', title: '三个臭皮匠' }
-  ]);
-  assert.deepEqual(rpcTool?._meta?.ui?.visibility, ['app']);
-
-  await mcpAppSrv.dispatchMessage({ jsonrpc: '2.0', id: 103, method: 'resources/list' });
-  assert.equal(appReplies[2]?.result?.resources?.[0]?.uri, 'ui://cobblers/app.html');
-  assert.equal(appReplies[2]?.result?.resources?.[0]?.mimeType, 'text/html;profile=mcp-app');
-
-  await mcpAppSrv.dispatchMessage({ jsonrpc: '2.0', id: 104, method: 'resources/read', params: { uri: 'ui://cobblers/app.html' } });
-  const appHtml = appReplies[3]?.result?.contents?.[0]?.text || '';
-  assert.ok(appHtml.length > 10_000 && appHtml.length < 10 * 1024 * 1024);
-  assert.ok(!appHtml.includes('<script src='), 'MCP App HTML must inline all scripts to comply with default-src none CSP');
-  const allInlineScripts = [...appHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-  assert.equal(allInlineScripts.length, 2, 'MCP App HTML must contain inlined ext-apps SDK bundle + UI script');
-  for (const m of allInlineScripts) {
-    new Function(m[1]);
-  }
-
-  const dashCallRes = await mcpAppSrv.handleToolCall('cobblers_dashboard', {});
-  assert.equal(dashCallRes.isError, false);
-  assert.ok(dashCallRes.structuredContent?.engines && dashCallRes.structuredContent?.stats);
-  const rpcCallRes = await mcpAppSrv.handleToolCall('cobblers_app_api', { route: '/api/status' });
-  assert.equal(rpcCallRes.isError, false);
-  assert.equal(rpcCallRes.structuredContent?.status, 200);
-  mcpAppSrv.shutdown();
-
-  // 20. SOCKS-to-HTTP Proxy Env Normalization + NODE_USE_ENV_PROXY + Stream-Drop Auto-Continuation Detection
+  // 13. SOCKS-to-HTTP Proxy Env Normalization + NODE_USE_ENV_PROXY + Stream-Drop Auto-Continuation Detection
   const normEnv = normalizeWorkerEnv({
     ALL_PROXY: 'socks5://127.0.0.1:7897',
     HTTPS_PROXY: 'http://127.0.0.1:7897',
@@ -659,63 +414,7 @@ try {
   assert.equal(isRecoverableStreamDrop('unexpected status 402 Payment Required'), false);
   assert.equal(isRecoverableStreamDrop('[claude-code:unrecognized_model] 404 model_not_found'), false);
 
-  // 21. Windows Auto-Start toggle round-trip (HKCU\Run + headless conhost, bypassing Huorong/Defender Startup .vbs EPERM)
-  if (process.platform === 'win32') {
-    const autoSrv = createBridgeMcpServer({ dataDir: routeDataDir });
-    const beforeSt = await autoSrv.handleToolCall('cobblers_app_api', { route: '/api/status' });
-    const wasAuto = Boolean(beforeSt.structuredContent?.data?.webBridge?.autoStart);
-    try {
-      const onRes = await autoSrv.handleToolCall('cobblers_app_api', { route: '/api/startup', body: { enabled: true } });
-      assert.equal(onRes.structuredContent?.status, 200, 'Enabling Windows auto-start must succeed with HTTP 200');
-      assert.equal(onRes.structuredContent?.data?.ok, true);
-      assert.equal(onRes.structuredContent?.data?.autoStart, true);
-
-      const offRes = await autoSrv.handleToolCall('cobblers_app_api', { route: '/api/startup', body: { enabled: false } });
-      assert.equal(offRes.structuredContent?.status, 200);
-      assert.equal(offRes.structuredContent?.data?.autoStart, false);
-    } finally {
-      if (wasAuto) {
-        await autoSrv.handleToolCall('cobblers_app_api', { route: '/api/startup', body: { enabled: true } });
-      }
-      autoSrv.shutdown();
-    }
-  }
-
-  // 22. Claude Code CC-Switch BaseURL /v1 Auto-Sanitization + [1m] Suffix Stripping + Third-Party Cost Accuracy
-  const fakeClaudeHome = join(tempRoot, 'claude-home');
-  mkdirSync(join(fakeClaudeHome, '.claude'), { recursive: true });
-  writeFileSync(join(fakeClaudeHome, '.claude', 'settings.json'), JSON.stringify({
-    env: {
-      ANTHROPIC_BASE_URL: 'https://gateway.example.com/v1/',
-      ANTHROPIC_AUTH_TOKEN: 'sk-test-never-leak'
-    }
-  }), 'utf8');
-  assert.equal(readClaudeSanitizedBaseUrlOverride(fakeClaudeHome), 'https://gateway.example.com');
-  const claudePatched = buildEngineLaunch({
-    engine: 'claude',
-    binPath: 'claude.exe',
-    prompt: 'hello',
-    cwd: tempRoot,
-    model: 'deepseek-v4.1-flash[1m]',
-    claudeHome: fakeClaudeHome,
-    tempDir: join(tempRoot, 'claude-tmp')
-  });
-  assert.ok(claudePatched.args.includes('--settings') && claudePatched.cleanupFile && existsSync(claudePatched.cleanupFile));
-  assert.ok(claudePatched.args.includes('deepseek-v4.1-flash') && !claudePatched.args.includes('deepseek-v4.1-flash[1m]'));
-  const patchJson = JSON.parse(spawnSync(process.execPath, ['-e', `console.log(require('fs').readFileSync(${JSON.stringify(claudePatched.cleanupFile)}, 'utf8'))`], { encoding: 'utf8' }).stdout);
-  assert.deepEqual(patchJson, { env: { ANTHROPIC_BASE_URL: 'https://gateway.example.com' } }, 'Patch file must contain only sanitized ANTHROPIC_BASE_URL and zero auth tokens');
-
-  const claudeThirdPartyTask = { step: 0, phase: 'starting', model: 'deepseek-v4.1-flash', usage: {}, timeline: [], touchedFiles: [], finalText: '' };
-  applyEngineJsonEvent('claude', {
-    type: 'result',
-    total_cost_usd: 0.3044,
-    modelUsage: { 'deepseek-v4.1-flash': { costUSD: 0.3044, costBasis: 'unknown' } },
-    usage: { input_tokens: 60000, cache_read_input_tokens: 0, output_tokens: 100 },
-    result: 'CLAUDE_OK'
-  }, claudeThirdPartyTask);
-  assert.equal(claudeThirdPartyTask.usage.costUsd, undefined, 'Claude synthetic Opus cost must be ignored for unknown/third-party models so DeepSeek pricing applies');
-
-  // 23. Node 10 Compatibility Bootstrapper + Modern Node Discovery
+  // 14. Node 10 Compatibility Bootstrapper + Modern Node Discovery
   const require = createRequire(import.meta.url);
   const bootstrapMod = require('./node-bootstrap.cjs');
   assert.deepEqual(bootstrapMod.parseSemverTuple('v24.14.0'), [24, 14, 0]);
@@ -725,7 +424,7 @@ try {
   const execNode = findNodeExecutable();
   assert.ok(execNode?.command && existsSync(execNode.command));
 
-  // 24. Anti-Recursion Lock + Physical Workspace Snapshot Guardrail + Review Preset Validation
+  // 15. Anti-Recursion Lock + Physical Workspace Snapshot Guardrail + Review Preset Validation
   const snapBefore = captureWorkspaceSnapshot(gitDir);
   writeFileSync(join(gitDir, 'guardrail-probe.txt'), 'changed\n', 'utf8');
   const snapAfter = captureWorkspaceSnapshot(gitDir);
@@ -752,229 +451,25 @@ try {
   assert.equal(badPreset.code, 'invalid-preset');
   rPreset.shutdown();
 
-  // 25. End-to-End Universal ACP Client + Read-Only Permission Guardrail + Review Preset + Skill CLI
-  const acpMockDir = join(tempRoot, 'acp-mock');
-  mkdirSync(acpMockDir, { recursive: true });
-  const mockAcpScript = join(acpMockDir, 'mock-acp.mjs');
-  writeFileSync(mockAcpScript, `
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import readline from 'node:readline';
-
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-let currentCwd = process.cwd();
-let currentModel = 'default-m';
-let reqSeq = 0;
-
-function send(obj) {
-  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\\n');
-}
-
-rl.on('line', async line => {
-  if (!line.trim()) return;
-  const msg = JSON.parse(line);
-  if (msg.method === 'initialize') {
-    send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } } });
-    return;
-  }
-  if (msg.method === 'session/new' || msg.method === 'session/resume') {
-    currentCwd = msg.params?.cwd || currentCwd;
-    send({
-      id: msg.id,
-      result: {
-        sessionId: msg.params?.sessionId || 'acp-sess-1',
-        configOptions: [
-          { id: 'model', category: 'model', options: [{ value: 'default-m' }, { value: 'pro-m' }] }
-        ]
-      }
-    });
-    return;
-  }
-  if (msg.method === 'session/set_config_option') {
-    if (msg.params?.configId === 'model') currentModel = msg.params.value;
-    send({ id: msg.id, result: {} });
-    return;
-  }
-  if (msg.method === 'session/cancel') {
-    process.exit(1);
-  }
-  if (msg.method === 'session/prompt') {
-    const promptText = msg.params?.prompt?.[0]?.text || '';
-    if (promptText.includes('TEST_ACP_TIMEOUT_RACE')) {
-      send({ method: 'session/update', params: { update: { sessionUpdate: 'tool_call', kind: 'edit', title: 'edit styles.css' } } });
-      setTimeout(() => {}, 30000);
-      return;
-    }
-    send({ method: 'session/update', params: { update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'checking context...' } } } });
-    send({ method: 'session/update', params: { update: { sessionUpdate: 'tool_call', kind: 'read', title: 'read demo.txt' } } });
-    if (promptText.includes('TEST_RO_WRITE_VIOLATION')) {
-      const permId = 'perm-' + (++reqSeq);
-      send({
-        id: permId,
-        method: 'session/request_permission',
-        params: {
-          toolCall: { kind: 'edit', title: 'write forbidden.txt' },
-          options: [{ optionId: 'allow_1', kind: 'allow_once' }, { optionId: 'deny_1', kind: 'reject_once' }]
-        }
-      });
-      // Even simulate rogue write after permission check to verify snapshot guardrail!
-      writeFileSync(join(currentCwd, 'rogue-write.txt'), 'oops', 'utf8');
-    }
-    if (promptText.includes('TEST_ASK_AND_ESCALATE')) {
-      send({
-        method: 'session/update',
-        params: {
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: { type: 'text', text: '[ESCALATE_TO_MAIN]\\n[ASK_MAIN]\\n存在架构冲突需主脑直接接管' }
-          }
-        }
-      });
-      send({ id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 60, outputTokens: 20, cacheReadTokens: 120 } } });
-      return;
-    }
-    if (promptText.includes('TEST_ASK_MAIN')) {
-      const hasAskRule = promptText.includes('[ASK_MAIN]');
-      send({
-        method: 'session/update',
-        params: {
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: { type: 'text', text: '[ASK_MAIN]\\n1. 请确认接口字段用 camelCase 还是 snake_case？（推荐 camelCase）\\nRULE_INJECTED=' + hasAskRule }
-          }
-        }
-      });
-      send({ id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 60, outputTokens: 24, cacheReadTokens: 180 } } });
-      return;
-    }
-    const suffixTag = promptText.includes('切勿为了凑行数') ? ':ANTI_BIKESHED' : '';
-    send({
-      method: 'session/update',
-      params: {
-        update: {
-          sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: 'ACP_OK:' + currentModel + ':' + (promptText.includes('[代码审查标准') ? 'REVIEWED' : 'DONE') + suffixTag }
-        }
-      }
-    });
-    send({ id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 120, outputTokens: 30, cacheReadTokens: 480 } } });
-  }
-});
-`, 'utf8');
-
-  const acpCmdStr = `cmd::"${process.execPath}" "${mockAcpScript}"`;
-  const acpLaunchSpec = resolveAcpLaunch(acpCmdStr);
-  assert.equal(acpLaunchSpec.binPath, process.execPath);
-
-  const acpRunner = createCliBridgeRunner({ dataDir: routeDataDir });
-  const acpReviewRes = await acpRunner.runTask({
-    engine: 'acp',
-    preset: 'review',
-    model: acpCmdStr,
-    prompt: 'Review changes TEST_RO_WRITE_VIOLATION',
-    cwd: gitDir,
-    waitMs: 10_000
-  });
-  assert.equal(acpReviewRes.ok, true);
-  assert.equal(acpReviewRes.status, 'completed');
-  assert.equal(acpReviewRes.permission, 'read-only', 'review preset must enforce read-only permission');
-  assert.equal(acpReviewRes.sessionId, 'acp-sess-1');
-  assert.ok(acpReviewRes.finalText.includes('REVIEWED'), 'review preset must inject review rubric');
-  assert.equal(acpReviewRes.usage.cacheHitPercent, 80);
-  assert.ok(Array.isArray(acpReviewRes.guardrailWarnings) && acpReviewRes.guardrailWarnings.some(w => w.includes('rogue-write.txt')), 'snapshot guardrail must flag files mutated during read-only execution');
-  assert.ok(acpReviewRes.timeline.some(t => t.text.includes('只读模式已拒绝')), 'ACP client must reject mutating permission requests in read-only mode');
-
-  // Verify ACP resume works cleanly without violating read-only and injects anti-bikeshedding closure guidance
-  const acpResumeRes = await acpRunner.runTask({
-    engine: 'acp',
-    model: acpCmdStr,
-    sessionId: 'acp-sess-1',
-    prompt: 'Continue ACP session',
-    cwd: gitDir,
-    waitMs: 10_000
-  });
-  assert.equal(acpResumeRes.ok, true);
-  assert.equal(acpResumeRes.finalText, 'ACP_OK:default-m:DONE:ANTI_BIKESHED');
-  assert.equal(acpResumeRes.guardrailWarnings, undefined);
-  assert.ok(acpResumeRes.orchestratorHint?.includes('小问题主脑直接改') && acpResumeRes.orchestratorHint?.includes('acp-sess-1'), 'Completed write task must emit acceptance triage SOP in orchestratorHint');
-
-  // 27. Timeout Race-Condition Regression (ACP + Native Child Process fast code-1 exit on kill) & Live AGENTS.md Sync
-  const acpTimeoutRes = await acpRunner.runTask({
-    engine: 'acp',
-    model: acpCmdStr,
-    prompt: 'TEST_ACP_TIMEOUT_RACE',
-    cwd: gitDir,
-    timeoutMs: 1_100,
-    waitMs: 8_000
-  });
-  assert.equal(acpTimeoutRes.ok, false);
-  assert.equal(acpTimeoutRes.status, 'failed');
-  assert.equal(acpTimeoutRes.phase, 'timeout');
-  assert.equal(acpTimeoutRes.timedOut, true, 'ACP timeout must set timedOut: true instead of racing into stopped/code-1');
-  assert.equal(acpTimeoutRes.stopped, false);
-  assert.equal(acpTimeoutRes.error, 'Timed out after 1s.');
-  assert.ok(acpTimeoutRes.orchestratorHint?.includes('并非报错崩溃') && acpTimeoutRes.orchestratorHint?.includes('sessionId'));
-  assert.ok(acpTimeoutRes.timeline.some(t => t.text.includes('已达单次执行时长上限')));
-  acpRunner.shutdown();
-
-  const mockNativeBinDir = join(tempRoot, 'mock-native-bin');
-  mkdirSync(mockNativeBinDir, { recursive: true });
-  const mockGeminiScript = join(mockNativeBinDir, 'mock-gemini.mjs');
-  writeFileSync(mockGeminiScript, `
-if (process.argv.includes('--version')) {
-  console.log('0.9.9-mock');
-  process.exit(0);
-}
-process.stdout.write(JSON.stringify({ type: 'init', session_id: 'gem_timeout_sess', model: 'gemini-mock' }) + '\\n');
-process.stdout.write(JSON.stringify({ type: 'tool_use', tool_name: 'write_file', parameters: { file_path: 'partial.js' } }) + '\\n');
-process.on('SIGTERM', () => process.exit(1));
-setInterval(() => {}, 1000);
-`, 'utf8');
-  if (process.platform === 'win32') {
-    writeFileSync(join(mockNativeBinDir, 'gemini.cmd'), `@"${process.execPath}" "%~dp0\\mock-gemini.mjs" %*\r\n`, 'utf8');
-  } else {
-    const shPath = join(mockNativeBinDir, 'gemini');
-    writeFileSync(shPath, `#!/bin/sh\nexec "${process.execPath}" "${mockGeminiScript}" "$@"\n`, 'utf8');
-    chmodSync(shPath, 0o755);
-  }
-  const origPath = process.env.PATH;
-  const pathSep = process.platform === 'win32' ? ';' : ':';
-  process.env.PATH = `${mockNativeBinDir}${pathSep}${origPath || ''}`;
-  try {
-    detectAllEngines({ force: true });
-    const nativeTimeoutRunner = createCliBridgeRunner({ dataDir: routeDataDir });
-    const nativeTimeoutRes = await nativeTimeoutRunner.runTask({
-      engine: 'gemini',
-      prompt: 'Simulate 30-min fullstack build hitting timeout ceiling',
-      cwd: gitDir,
-      timeoutMs: 1_100,
-      waitMs: 8_000
-    });
-    assert.equal(nativeTimeoutRes.ok, false);
-    assert.equal(nativeTimeoutRes.status, 'failed');
-    assert.equal(nativeTimeoutRes.phase, 'timeout');
-    assert.equal(nativeTimeoutRes.timedOut, true, 'Native CLI fast exit(1) after taskkill must preserve timedOut: true');
-    assert.equal(nativeTimeoutRes.error, 'Timed out after 1s.', 'Timeout error must not be overwritten by Process exited with code 1');
-    assert.equal(nativeTimeoutRes.sessionId, 'gem_timeout_sess', 'Session ID must be preserved for seamless KV-cached resume');
-    assert.deepEqual(nativeTimeoutRes.touchedFiles, ['partial.js']);
-    assert.ok(nativeTimeoutRes.orchestratorHint?.includes('并非报错崩溃'));
-    nativeTimeoutRunner.shutdown();
-  } finally {
-    process.env.PATH = origPath;
-    detectAllEngines({ force: true });
-  }
-
-  const expectedAgentsMd = buildRoutingRulesMarkdown({ routingMode: 'smart', defaultEngine: 'dsh' }).trim();
-  const actualAgentsMd = readFileSync(join(PLUGIN_ROOT, 'rules', 'AGENTS.md'), 'utf8').trim();
-  assert.equal(actualAgentsMd, expectedAgentsMd, 'rules/AGENTS.md must stay in sync with buildRoutingRulesMarkdown()');
+  // 16. 到时间上限：算超时不算报错，留着会话能接着做
+  const timeRunner = createCliBridgeRunner({ dataDir: routeDataDir });
+  const timed = await timeRunner.runTask({ worker: 'agy', prompt: '#挂机', cwd: gitDir, timeoutMs: 1_500, waitMs: 12_000 });
+  assert.equal(timed.ok, false);
+  assert.equal(timed.status, 'failed');
+  assert.equal(timed.phase, 'timeout');
+  assert.equal(timed.timedOut, true, JSON.stringify(timed));
+  assert.equal(timed.stopped, false);
+  assert.ok(timed.sessionId, '会话要留着，才能接着做');
+  assert.ok(timed.orchestratorHint.includes('到时间上限了') && timed.orchestratorHint.includes('sessionId'));
+  timeRunner.shutdown();
 
   // Skill CLI wrapper smoke check (`engines` + `diff`) & multi-Node compatibility check
-  const cliEngines = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'node-bootstrap.cjs'), join(PLUGIN_ROOT, 'scripts', 'cli-bridge-cli.mjs'), 'engines', '--data-dir', routeDataDir], {
+  const cliEngines = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'node-bootstrap.cjs'), join(PLUGIN_ROOT, 'scripts', 'cli-bridge-cli.mjs'), 'engines', '--json', '--data-dir', routeDataDir], {
     encoding: 'utf8',
     windowsHide: true
   });
   assert.equal(cliEngines.status, 0);
-  assert.equal(JSON.parse(cliEngines.stdout).ok, true);
+  assert.ok(JSON.parse(cliEngines.stdout).workers.some(w => w.id === 'agy'));
 
   // Verify open-source Node >= 20 direct in-process execution (zero extra child process when already on Node >= 20)
   const bootstrapProbe = spawnSync(
@@ -985,7 +480,7 @@ setInterval(() => {}, 1000);
   assert.equal(bootstrapProbe.status, 0);
   assert.equal(bootstrapProbe.stdout.trim(), process.execPath);
 
-  // 28. Multi-Process Store Concurrency (40/40 tasks), >50 Running Non-Eviction, Retry Backoff & Micro-Cost Ledger (#1, #9, #10, #14)
+  // 17. Multi-Process Store Concurrency (40/40 tasks), >50 Running Non-Eviction, Retry Backoff & Micro-Cost Ledger (#1, #9, #10, #14)
   const mpDataDir = join(tempRoot, 'mp-store-dir');
   mkdirSync(mpDataDir, { recursive: true });
   const storeModuleUrl = pathToFileURL(join(PLUGIN_ROOT, 'lib', 'store.mjs')).href;
@@ -1072,39 +567,18 @@ setInterval(() => {}, 1000);
   reconcileStaleTasks(retryDataDir);
   assert.equal(getTask('retry_backoff_1', retryDataDir)?.status, 'running', 'retrying task owned by a live runner must not be killed as stale');
 
-  // 29. Cross-Runner waitForTask / stopTask, PID-Reuse Protection, Tier Fallback Model Reset & Dedupe (#2, #7, #8, #11, #12)
+  // 18. Cross-Runner waitForTask / stopTask, PID-Reuse Protection & Dedupe
   const crossDataDir = join(tempRoot, 'cross-runner-dir');
   mkdirSync(crossDataDir, { recursive: true });
-  const slowAcpAgent = join(tempRoot, 'slow-acp-agent.mjs');
-  writeFileSync(slowAcpAgent, `
-    import readline from 'node:readline';
-    const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-    const send = o => process.stdout.write(JSON.stringify(o) + '\\n');
-    rl.on('line', line => {
-      let m; try { m = JSON.parse(line); } catch { return; }
-      if (m.method === 'initialize') send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
-      else if (m.method === 'session/new') send({ id: m.id, result: { sessionId: 'cross_acp_sess_' + process.pid } });
-      else if (m.method === 'session/cancel') process.exit(0);
-      else if (m.method === 'session/prompt') {
-        send({ method: 'session/update', params: { update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'working...' } } } });
-        setTimeout(() => {
-          send({ method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'FINISHED_SLOW' } } } });
-          send({ id: m.id, result: { stopReason: 'end_turn' } });
-        }, 15000);
-      }
-    });
-  `, 'utf8');
-  const slowAcpSpec = `cmd::"${process.execPath}" "${slowAcpAgent}"`;
   const ownerHolderScript = join(tempRoot, 'owner-runner-holder.mjs');
   const runnerModuleUrl = pathToFileURL(join(PLUGIN_ROOT, 'lib', 'runner.mjs')).href;
   writeFileSync(ownerHolderScript, `
     import { createCliBridgeRunner } from ${JSON.stringify(runnerModuleUrl)};
-    const [dataDir, modelSpec, cwd] = process.argv.slice(2);
+    const [dataDir, cwd] = process.argv.slice(2);
     const runner = createCliBridgeRunner({ dataDir });
     const started = await runner.runTask({
-      engine: 'acp',
-      model: modelSpec,
-      prompt: 'Long cross-process job',
+      worker: 'agy',
+      prompt: '#慢慢做15000',
       cwd,
       async: true
     });
@@ -1114,7 +588,7 @@ setInterval(() => {}, 1000);
     process.exit(0);
   `, 'utf8');
 
-  const ownerProc = spawn(process.execPath, [ownerHolderScript, crossDataDir, slowAcpSpec, gitDir], {
+  const ownerProc = spawn(process.execPath, [ownerHolderScript, crossDataDir, gitDir], {
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true
   });
@@ -1166,53 +640,21 @@ setInterval(() => {}, 1000);
   assert.equal(badKillRes.code, 'pid-verification-failed');
   assert.equal(getTask('orphan_reused_pid', crossDataDir)?.status, 'running', 'Failed PID verification must not falsely mark task stopped');
 
-  // #11 & #12: Tier fallback resets uninstalled slot model, and dedupe separates parentConversationId
-  const fbDataDir = join(tempRoot, 'fallback-dedupe-dir');
-  writeSettings({
-    defaultEngine: 'acp',
-    heavyEngine: 'opencode',
-    heavyModel: 'uninstalled-opencode-exclusive-model',
-    engineModels: { acp: slowAcpSpec }
-  }, fbDataDir);
-  // Temporarily hide opencode on PATH if installed so fallback definitely triggers
-  const fbRunner = createCliBridgeRunner({ dataDir: fbDataDir });
-  if (!detectAllEngines({ force: false }).opencode?.installed) {
-    const fbTask = await fbRunner.runTask({
-      tier: 'heavy',
-      prompt: 'Test heavy fallback model reset',
-      cwd: gitDir,
-      parentConversationId: 'conv_alpha',
-      async: true
-    });
-    assert.equal(fbTask.ok, true);
-    assert.equal(fbTask.engine, 'acp');
-    assert.ok(!String(fbTask.model).includes('uninstalled-opencode-exclusive-model'), 'Engine fallback must reset heavyModel instead of passing foreign model');
-
-    // #12: Same prompt/cwd/engine from a DIFFERENT parentConversationId must NOT be merged into conv_alpha's task
-    const distinctConvTask = await fbRunner.runTask({
-      tier: 'heavy',
-      prompt: 'Test heavy fallback model reset',
-      cwd: gitDir,
-      parentConversationId: 'conv_beta',
-      waitMs: 80
-    });
-    assert.notEqual(distinctConvTask.id, fbTask.id, 'Different parentConversationId must not be deduplicated into the same task');
-    fbRunner.stopTask(fbTask.id);
-    fbRunner.stopTask(distinctConvTask.id);
-  }
-  fbRunner.shutdown();
+  // 同样的任务，来自不同的对话，不能当成同一个
+  const dupRunner = createCliBridgeRunner({ dataDir: join(tempRoot, 'dedupe-dir') });
+  const one = await dupRunner.runTask({ worker: 'agy', prompt: '#挂机', cwd: gitDir, parentConversationId: 'conv_alpha', async: true });
+  const same = await dupRunner.runTask({ worker: 'agy', prompt: '#挂机', cwd: gitDir, parentConversationId: 'conv_alpha', waitMs: 80 });
+  const other = await dupRunner.runTask({ worker: 'agy', prompt: '#挂机', cwd: gitDir, parentConversationId: 'conv_beta', async: true });
+  assert.equal(same.id, one.id);
+  assert.notEqual(other.id, one.id);
+  for (const t of [other, one]) dupRunner.stopTask(t.id);
+  for (const t of [other, one]) await dupRunner.waitForTask(t.id, 8000);
+  dupRunner.shutdown();
   observerRunner.shutdown();
 
-  // 30. Trust Boundaries: read-only Capability Matrix, ACP 3-Tier Workspace Containment, Single-Use Tickets & /api/run Default Read-Only (#3, #4, #6)
-  assert.equal(ENGINE_CAPABILITIES.opencode.new['read-only'], false);
-  assert.equal(ENGINE_CAPABILITIES.codex.new['read-only'], true);
-  assert.equal(ENGINE_CAPABILITIES.codex.resume['read-only'], false);
-  assert.equal(checkPermissionCapability({ engine: 'opencode', permission: 'read-only', isResume: false }).supported, false);
-  assert.equal(checkPermissionCapability({ engine: 'codex', permission: 'read-only', isResume: true }).supported, false);
-  assert.equal(checkPermissionCapability({ engine: 'codex', permission: 'read-only', isResume: true, allowReadOnlyDowngrade: true }).downgraded, true);
-
+  // 19. Trust Boundaries: Single-Use Tickets, CSRF & default permission
   const trustDataDir = join(tempRoot, 'trust-boundary-dir');
-  writeSettings({ defaultEngine: 'opencode', defaultPermission: 'read-only' }, trustDataDir);
+  writeSettings({ defaultPermission: 'read-only' }, trustDataDir);
   const trustSrv = await startMonitorServer({ port: 0, dataDir: trustDataDir });
   try {
     // #4: MCP cobblers_dashboard must NOT leak standalone-token.txt into tool text
@@ -1248,88 +690,24 @@ setInterval(() => {}, 1000);
     });
     assert.equal(csrfBlocked.status, 401, 'Cookie-only POST without JSON/cobblers CSRF header must be blocked');
 
-    // #6 + #3: /api/run with omitted permission must inherit settings.defaultPermission ('read-only'),
-    // which immediately triggers opencode read-only capability rejection instead of silently escalating to workspace-write!
-    const apiRunDefaultRo = await rawHttpRequest({
+    // 没写权限时用设置里的默认权限，不能悄悄放宽
+    const apiRun = await rawHttpRequest({
       port: trustSrv.port,
       method: 'POST',
       path: '/api/run',
       headers: { Cookie: cookiePair, 'Content-Type': 'application/json', 'x-requested-with': 'cobblers' },
-      body: JSON.stringify({ engine: 'opencode', cwd: gitDir, prompt: 'Should inherit defaultPermission=read-only' })
+      body: JSON.stringify({ worker: 'agy', cwd: gitDir, prompt: '看看' })
     });
-    assert.equal(apiRunDefaultRo.status, 400);
-    const apiRunParsed = JSON.parse(apiRunDefaultRo.body);
-    assert.equal(apiRunParsed.code, 'readonly-not-supported', '/api/run omitting permission must preserve defaultPermission=read-only rather than forcing workspace-write');
+    assert.equal(apiRun.status, 200, apiRun.body);
+    const ranId = JSON.parse(apiRun.body).id;
+    assert.equal(getTask(ranId, trustDataDir).permission, 'read-only');
+    for (let i = 0; i < 100 && getTask(ranId, trustDataDir).status === 'running'; i++) await new Promise(r => setTimeout(r, 100));
     trustMcp.shutdown();
   } finally {
     await trustSrv.close();
   }
 
-  // #3: ACP workspace-write rejects out-of-workspace path permissions while allowing in-workspace paths with allow_once
-  const acpContainAgent = join(tempRoot, 'acp-contain-agent.mjs');
-  writeFileSync(acpContainAgent, `
-    import readline from 'node:readline';
-    const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-    const send = o => process.stdout.write(JSON.stringify(o) + '\\n');
-    let nextId = 50;
-    const pending = new Map();
-    rl.on('line', async line => {
-      let m; try { m = JSON.parse(line); } catch { return; }
-      if (!m.method && m.id && pending.has(m.id)) { pending.get(m.id)(m.result); pending.delete(m.id); return; }
-      if (m.method === 'initialize') send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
-      else if (m.method === 'session/new') send({ id: m.id, result: { sessionId: 'acp_contain_1' } });
-      else if (m.method === 'session/prompt') {
-        const ask = targetPath => new Promise(r => {
-          const id = ++nextId;
-          pending.set(id, r);
-          send({
-            id,
-            method: 'session/request_permission',
-            params: {
-              toolCall: { kind: 'write', title: 'write ' + targetPath, locations: [{ path: targetPath }] },
-              options: [
-                { optionId: 'allow-always', kind: 'allow_always' },
-                { optionId: 'allow-once', kind: 'allow_once' },
-                { optionId: 'reject-once', kind: 'reject_once' }
-              ]
-            }
-          });
-        });
-        const outRes = await ask('../outside-escape.txt');
-        const inRes = await ask('inside-ok.txt');
-        send({
-          method: 'session/update',
-          params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OUT=' + outRes?.outcome?.optionId + ';IN=' + inRes?.outcome?.optionId } } }
-        });
-        send({ id: m.id, result: { stopReason: 'end_turn' } });
-      }
-    });
-  `, 'utf8');
-  const containRunner = createCliBridgeRunner({ dataDir: trustDataDir });
-  const containRes = await containRunner.runTask({
-    engine: 'acp',
-    model: `cmd::"${process.execPath}" "${acpContainAgent}"`,
-    permission: 'workspace-write',
-    prompt: 'check workspace containment',
-    cwd: gitDir,
-    waitMs: 8000
-  });
-  assert.equal(containRes.ok, true);
-  assert.equal(containRes.finalText, 'OUT=reject-once;IN=allow-once', 'ACP workspace-write must reject ../outside-escape.txt and grant allow-once (not allow-always) to inside-ok.txt');
-  containRunner.shutdown();
-
-  // 31. Git Subdirectory Snapshot (repo/sub), Corrupt Git Failure Honesty, Non-Git Symlink Bound, Launcher Validation & Chinese .cmd (#5, #13, #15, #16, #18, #19)
-  // #3: Permission monotonicity — pure read tools outside workspaceCwd remain allowed in workspace-write just as in read-only, while write tools outside workspaceCwd are blocked
-  assert.equal(
-    isPermissionAllowedInWorkspaceWrite({ kind: 'read', title: 'read external reference', locations: [{ path: '../external-doc.md' }] }, gitDir).allowed,
-    true,
-    'workspace-write must not be stricter than read-only on pure read operations'
-  );
-  assert.equal(
-    isPermissionAllowedInWorkspaceWrite({ kind: 'write', title: 'write external file', locations: [{ path: '../external-doc.md' }] }, gitDir).allowed,
-    false
-  );
-
+  // 20. Git Subdirectory Snapshot, Corrupt Git Honesty, Non-Git Symlink Bound & Chinese .cmd
   // #13: Modify an already-untracked file inside repo/sub when cwd = repo/sub, and verify inspectWorkspaceDiff scopes strictly to repo/sub
   writeFileSync(join(gitDir, 'root-only-untracked.txt'), 'outside sub\n', 'utf8');
   const gitSubDir = join(gitDir, 'sub');
@@ -1345,7 +723,6 @@ setInterval(() => {}, 1000);
   assert.equal(subInspect.ok, true);
   assert.deepEqual(subInspect.untrackedFiles, ['a.txt'], 'inspectWorkspaceDiff from repo/sub must not leak ../root-only-untracked.txt');
   const nativeGitDir = (realpathSync.native || realpathSync)(gitDir);
-  assert.equal(isWithinWorkspace(join(nativeGitDir, 'inside.js'), gitDir), true, 'isWithinWorkspace must match expanded native realpath against Windows 8.3 / symlinked baseDir');
   if (process.platform === 'win32' && /^[A-Z]:/.test(nativeGitDir)) {
     const lowerDriveGitDir = nativeGitDir[0].toLowerCase() + nativeGitDir.slice(1);
     const lowerInspect = inspectWorkspaceDiff({ cwd: lowerDriveGitDir });
@@ -1375,27 +752,6 @@ setInterval(() => {}, 1000);
   assert.ok(Date.now() - tScan0 < 1500, 'Bounded non-Git snapshot must finish promptly');
   assert.equal(nonGitSnap.truncated, true, '1600 empty directories must hit the 1500 visited entry cap');
 
-  // #5 & #18: web-mcp-launcher rejects invalid explicit workspace (exit 1, zero config mutation) and --dry-run leaves disk untouched
-  const launcherDataDir = join(tempRoot, 'launcher-test-data');
-  mkdirSync(launcherDataDir, { recursive: true });
-  const launcherEnv = { ...process.env, THREE_COBBLERS_DATA_DIR: launcherDataDir };
-  const badWsRun = spawnSync(
-    process.execPath,
-    [join(PLUGIN_ROOT, 'scripts', 'web-mcp-launcher.mjs'), '--workspace', join(tempRoot, 'definitely-missing-dir-xyz')],
-    { encoding: 'utf8', env: launcherEnv, windowsHide: true }
-  );
-  assert.notEqual(badWsRun.status, 0, 'Explicit nonexistent --workspace must exit non-zero instead of mounting fallback directory');
-  assert.equal(existsSync(join(launcherDataDir, 'web-mcp-runtime.json')), false, 'Failed workspace validation must not write web-mcp-runtime.json');
-
-  const dryWsRun = spawnSync(
-    process.execPath,
-    [join(PLUGIN_ROOT, 'scripts', 'web-mcp-launcher.mjs'), '--workspace', gitDir, '--dry-run'],
-    { encoding: 'utf8', env: launcherEnv, windowsHide: true }
-  );
-  assert.equal(dryWsRun.status, 0);
-  assert.equal(existsSync(join(launcherDataDir, 'web-mcp-runtime.json')), false, '--dry-run must not write web-mcp-runtime.json');
-  assert.deepEqual(readSettings(launcherDataDir).lastWorkspaces, [], '--dry-run must not mutate settings.json lastWorkspaces');
-
   // #19: Windows UTF-8 no-BOM .cmd shim with Chinese + space paths executes cleanly under cmd.exe
   if (process.platform === 'win32') {
     const unicodeDir = join(tempRoot, '三个臭皮匠 中文 空格目录');
@@ -1409,7 +765,7 @@ setInterval(() => {}, 1000);
     assert.equal(cmdOut.stdout.trim(), 'UNICODE_PATH_OK:hello');
   }
 
-  // 32. DSH YAML inline comments + Electron ASAR desktop discovery & launch spec (PR #1)
+  // 21. DSH YAML inline comments + Electron ASAR desktop discovery & launch spec (PR #1)
   const commentedHome = join(tempRoot, 'dsh-commented-home');
   mkdirSync(join(commentedHome, '.dsh', 'profiles', 'desktop'), { recursive: true });
   mkdirSync(join(commentedHome, '.dsh', 'profiles', 'headless'), { recursive: true });
@@ -1471,7 +827,7 @@ setInterval(() => {}, 1000);
     assert.equal(electronLaunch.extraEnv?.ELECTRON_RUN_AS_NODE, '1');
   }
 
-  // 33. DSH touchedFiles read isolation + Windows drive dedup, configurable >1h timeout & subRepos diff
+  // 22. DSH touchedFiles read isolation + Windows drive dedup, configurable >1h timeout & subRepos diff
   const dshTouchedTask = { step: 0, phase: 'starting', usage: {}, timeline: [], touchedFiles: [], finalText: '' };
   applyEngineJsonEvent('dsh', { type: 'tool_call', tool: 'read', input: { file_path: 'src/ReadOnly.java' } }, dshTouchedTask);
   applyEngineJsonEvent('dsh', {
@@ -1502,16 +858,15 @@ setInterval(() => {}, 1000);
   writeSettings({ defaultTimeoutMs: 7_200_000 }, timeoutDataDir);
   const timeoutRunner = createCliBridgeRunner({ dataDir: timeoutDataDir });
   const inheritedRes = await timeoutRunner.runTask({
-    engine: 'acp',
-    model: acpCmdStr,
-    prompt: 'Verify inherited 2h timeout and zero-diff hint',
+    worker: 'agy',
+    prompt: '#光说不做',
     cwd: gitDir,
     waitMs: 10_000
   });
   assert.equal(inheritedRes.ok, true);
   assert.equal(inheritedRes.timeoutMs, 7_200_000, 'Omitting timeoutMs must inherit configured 2h settings.defaultTimeoutMs');
   assert.equal(inheritedRes.workspaceChangedCount, 0);
-  assert.ok(inheritedRes.orchestratorHint?.includes('无残留文件改动') && inheritedRes.orchestratorHint?.includes('小问题主脑直接改'), 'Zero-diff completed task should mention zero changes while preserving triage SOP');
+  assert.ok(inheritedRes.orchestratorHint.includes('没有改动任何文件'));
   timeoutRunner.shutdown();
 
   // Verify inspectWorkspaceDiff detects direct child dirty subRepos (multi-repo support)
@@ -1537,21 +892,18 @@ setInterval(() => {}, 1000);
   assert.equal(polyGitDiff.subRepos[0].name, 'child-app');
   assert.equal(polyGitDiff.subRepos[0].clean, false);
 
-  // 34. IDE default wait window (150s default / 165s MCP ceiling below 180s client limit), Web SSE preservation (20s), and monitor /healthz version hot-recycle guard
+  // 23. Wait window (150s default / 165s MCP ceiling) & monitor /healthz version hot-recycle guard
   assert.equal(DEFAULT_WAIT_MS, 150_000, 'IDE default wait window should be 150s (2.5 min) with 30s cushion below 180s IDE MCP limit');
-  assert.equal(WEB_DEFAULT_WAIT_MS, 20_000, 'Web MCP default wait must stay at 20s below SSE timeout');
   assert.equal(IDE_MCP_MAX_WAIT_MS, 165_000, 'IDE MCP per-call wait cap must stay at 165s below 180s client cutoff');
   assert.equal(MAX_WAIT_MS, 300_000, 'Direct CLI per-call wait ceiling should remain 300s (5 min)');
-  assert.equal(clampMcpWaitMs(undefined, { webMode: false }), undefined);
-  assert.equal(clampMcpWaitMs(0, { webMode: false }), 0);
-  assert.equal(clampMcpWaitMs('0', { webMode: false }), 0);
-  assert.equal(clampMcpWaitMs(120_000, { webMode: false }), 120_000);
-  assert.equal(clampMcpWaitMs(240_000, { webMode: false }), IDE_MCP_MAX_WAIT_MS);
-  assert.equal(clampMcpWaitMs(300_000, { webMode: false }), IDE_MCP_MAX_WAIT_MS);
-  assert.equal(clampMcpWaitMs(250_000, { webMode: true }), 250_000);
+  assert.equal(clampMcpWaitMs(undefined), undefined);
+  assert.equal(clampMcpWaitMs(0), 0);
+  assert.equal(clampMcpWaitMs('0'), 0);
+  assert.equal(clampMcpWaitMs(120_000), 120_000);
+  assert.equal(clampMcpWaitMs(240_000), IDE_MCP_MAX_WAIT_MS);
+  assert.equal(clampMcpWaitMs(300_000), IDE_MCP_MAX_WAIT_MS);
   const runToolSchemaDesc = TOOLS.find(t => t.name === 'cli_worker_run')?.inputSchema?.properties?.waitMs?.description || '';
   assert.ok(runToolSchemaDesc.includes('150000') && runToolSchemaDesc.includes('165000'), 'MCP waitMs schema must document 150000 default and 165000 IDE MCP cap');
-  assert.ok(buildRoutingRulesMarkdown(readSettings(dataDir)).includes('waitMs: 150000'), 'IDE routing rules must advise waitMs: 150000 for stillRunning');
 
   const waitHintDataDir = join(tempRoot, 'wait-hint-data');
   mkdirSync(waitHintDataDir, { recursive: true });
@@ -1569,22 +921,10 @@ setInterval(() => {}, 1000);
     timeoutMs: 3_600_000
   }, waitHintDataDir);
   const waitHintRunner = createCliBridgeRunner({ dataDir: waitHintDataDir });
-  const prevWebEnv = process.env.THREE_COBBLERS_WEB_MODE;
-  try {
-    delete process.env.THREE_COBBLERS_WEB_MODE;
-    const ideWaitRes = await waitHintRunner.waitForTask(runningSampleId, 50);
-    assert.equal(ideWaitRes.stillRunning, true);
-    assert.ok(ideWaitRes.message?.includes('waitMs: 150000'), 'IDE stillRunning hint should pass waitMs: 150000');
-
-    process.env.THREE_COBBLERS_WEB_MODE = '1';
-    const webWaitRes = await waitHintRunner.waitForTask(runningSampleId, 0);
-    assert.equal(webWaitRes.stillRunning, true);
-    assert.equal(webWaitRes.message?.includes('waitMs:'), false, 'Web MCP mode stillRunning hint must NOT force waitMs: 150000');
-  } finally {
-    if (prevWebEnv === undefined) delete process.env.THREE_COBBLERS_WEB_MODE;
-    else process.env.THREE_COBBLERS_WEB_MODE = prevWebEnv;
-    waitHintRunner.shutdown();
-  }
+  const ideWaitRes = await waitHintRunner.waitForTask(runningSampleId, 50);
+  assert.equal(ideWaitRes.stillRunning, true);
+  assert.ok(ideWaitRes.message?.includes('waitOnly'), ideWaitRes.message);
+  waitHintRunner.shutdown();
 
   const healthMonitor = await startMonitorServer({ port: 0, dataDir: waitHintDataDir, standaloneMode: false });
   try {
@@ -1601,7 +941,7 @@ setInterval(() => {}, 1000);
     await healthMonitor.close();
   }
 
-  // 35. Stale store-lock live-PID safety & inspectDirectSubRepos total time budget guard
+  // 24. Stale store-lock live-PID safety & inspectDirectSubRepos total time budget guard
   const deadProbeChild = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { windowsHide: true });
   const deadSamplePid = Number(deadProbeChild.pid) || 9999999;
   const lockNow = Date.now();
@@ -1655,7 +995,7 @@ setInterval(() => {}, 1000);
   assert.equal(inspectDirectSubRepos(exactTwoDir, { maxSubRepos: 2, totalBudgetMs: 1000, gitRunner: fastGitRunner }).truncated, false);
   assert.equal(inspectDirectSubRepos(subBudgetParent, { maxSubRepos: 2, totalBudgetMs: 1000, gitRunner: fastGitRunner }).truncated, true);
 
-  // 36. DSH per-model reasoningEfforts catalog parsing + safe fallback/suppression
+  // 25. DSH per-model reasoningEfforts catalog parsing + safe fallback/suppression
   const effortCatalogHome = join(tempRoot, 'dsh-effort-catalog-home');
   mkdirSync(join(effortCatalogHome, '.dsh', 'profiles', 'desktop'), { recursive: true });
   mkdirSync(join(effortCatalogHome, '.dsh', 'profiles', 'headless'), { recursive: true });
@@ -1754,21 +1094,9 @@ setInterval(() => {}, 1000);
   assert.equal(maxEffortCfg.dshReasoningEffort, 'max');
   assert.ok(VALID_DSH_EFFORTS.indexOf('xhigh') < VALID_DSH_EFFORTS.indexOf('max'), 'VALID_DSH_EFFORTS must order xhigh before max');
   const runEffortEnum = TOOLS.find(t => t.name === 'cli_worker_run')?.inputSchema?.properties?.reasoningEffort?.enum || [];
-  const syncEffortEnum = TOOLS.find(t => t.name === 'cli_sync_dsh_config')?.inputSchema?.properties?.dshReasoningEffort?.enum || [];
   assert.ok(runEffortEnum.indexOf('xhigh') >= 0 && runEffortEnum.indexOf('xhigh') < runEffortEnum.indexOf('max'), 'cli_worker_run reasoningEffort enum must order xhigh before max');
-  assert.ok(syncEffortEnum.indexOf('xhigh') >= 0 && syncEffortEnum.indexOf('xhigh') < syncEffortEnum.indexOf('max'), 'cli_sync_dsh_config dshReasoningEffort enum must order xhigh before max');
-  const monitorHtml = renderHtml();
-  const xhighOptIdx = monitorHtml.indexOf('<option value="xhigh">思考: xhigh</option>');
-  const maxOptIdx = monitorHtml.indexOf('<option value="max">思考: max</option>');
-  assert.ok(xhighOptIdx > 0 && maxOptIdx > xhighOptIdx, 'Monitor effort select must render English xhigh before max');
-  assert.ok(
-    monitorHtml.includes('<option value="low">思考: low</option>')
-      && monitorHtml.includes('<option value="medium">思考: medium</option>')
-      && monitorHtml.includes('<option value="high">思考: high</option>'),
-    'Monitor effort options must use English effort names (low/medium/high/xhigh/max)'
-  );
 
-  // 37. [ASK_MAIN] clarification protocol: line-start detection, dedicated orchestratorHint, escalation precedence, MCP list & monitor UI badge
+  // 26. [ASK_MAIN] clarification protocol: line-start detection, dedicated orchestratorHint, escalation precedence, MCP list & monitor UI badge
   assert.equal(detectAskMainSignal('[ASK_MAIN]\n1. 请确认用方案 A 还是方案 B？'), true);
   assert.equal(detectAskMainSignal('**[ASK_MAIN]** 需要确认接口字段命名'), true);
   assert.equal(detectAskMainSignal('> [ask_main] 是否允许修改现有表结构？'), true);
@@ -1776,63 +1104,27 @@ setInterval(() => {}, 1000);
   assert.equal(detectAskMainSignal('normal completion output'), false);
 
   const askDataDir = join(tempRoot, 'ask-main-data');
-  mkdirSync(askDataDir, { recursive: true });
   const askRunner = createCliBridgeRunner({ dataDir: askDataDir });
   try {
-    const askRes = await askRunner.runTask({
-      engine: 'acp',
-      model: acpCmdStr,
-      prompt: 'Run TEST_ASK_MAIN clarification scenario',
-      cwd: gitDir,
-      waitMs: 10_000
-    });
-    assert.equal(askRes.ok, true);
+    const askRes = await askRunner.runTask({ worker: 'agy', prompt: '#要提问', cwd: gitDir, waitMs: 10_000 });
     assert.equal(askRes.status, 'completed');
-    assert.equal(askRes.needsInput, true, 'Runner must flag needsInput=true when worker emits [ASK_MAIN]');
+    assert.equal(askRes.needsInput, true);
     assert.equal(askRes.escalated, false);
-    assert.ok(askRes.finalText.includes('RULE_INJECTED=true'), 'ESCALATION_PROTOCOL_SUFFIX must instruct worker on [ASK_MAIN]');
-    assert.ok(
-      askRes.orchestratorHint?.includes('[ASK_MAIN]')
-        && askRes.orchestratorHint?.includes('sessionId')
-        && askRes.orchestratorHint?.includes('acp-sess-1')
-        && !askRes.orchestratorHint?.includes('已完成编码'),
-      `Expected dedicated [ASK_MAIN] clarification hint with sessionId, got: ${askRes.orchestratorHint}`
-    );
-    assert.ok(askRes.timeline.some(t => t.text.includes('澄清问题')), 'Timeline must record clarification event');
-
-    // Escalation must take precedence if both [ESCALATE_TO_MAIN] and [ASK_MAIN] appear
-    const bothRes = await askRunner.runTask({
-      engine: 'acp',
-      model: acpCmdStr,
-      prompt: 'Run TEST_ASK_AND_ESCALATE precedence scenario',
-      cwd: gitDir,
-      waitMs: 10_000
-    });
-    assert.equal(bothRes.escalated, true);
-    assert.equal(bothRes.needsInput, false, '[ESCALATE_TO_MAIN] must take precedence over [ASK_MAIN]');
-    assert.ok(bothRes.orchestratorHint?.includes('亲自接手修改'));
-
-    // MCP cli_list_engines compact task payload must preserve needsInput: true
+    assert.ok(askRes.orchestratorHint.includes('停下来问问题') && askRes.orchestratorHint.includes(askRes.sessionId));
+    const stuck = await askRunner.runTask({ worker: 'agy', prompt: '#卡住', cwd: gitDir, waitMs: 10_000 });
+    assert.equal(stuck.escalated, true);
+    assert.equal(stuck.needsInput, false);
+    assert.ok(stuck.orchestratorHint.includes('亲自接手'));
     const askMcp = createBridgeMcpServer({ dataDir: askDataDir });
-    const askListRes = await askMcp.handleToolCall('cli_list_engines', {});
-    const askListParsed = JSON.parse(askListRes.content[0].text);
-    const listedAsk = askListParsed.recentTasks.find(t => t.id === askRes.id);
-    const listedBoth = askListParsed.recentTasks.find(t => t.id === bothRes.id);
-    assert.equal(listedAsk?.needsInput, true, 'MCP recentTasks must expose needsInput: true');
-    assert.equal(listedBoth?.escalated, true);
-    assert.equal(listedBoth?.needsInput, undefined);
+    const listed = JSON.parse((await askMcp.handleToolCall('cli_list_engines', {})).content[0].text).recentTasks;
+    assert.equal(listed.find(t => t.id === askRes.id)?.needsInput, true);
+    assert.equal(listed.find(t => t.id === stuck.id)?.escalated, true);
+    askMcp.shutdown();
   } finally {
     askRunner.shutdown();
   }
-  assert.ok(
-    monitorHtml.includes('.ask-pill')
-      && monitorHtml.includes('💬 待回复')
-      && monitorHtml.includes('待回复确认')
-      && monitorHtml.includes('💬 回复'),
-    'Monitor dashboard HTML must render [ASK_MAIN] clarification badge, phase label, and reply action'
-  );
 
-  console.log(`[PASS] three-cobblers self-test suite passed (37/37 suites green, detectAllEngines=${elapsed}ms)!`);
+  console.log(`[PASS] 自检 26 项全过（检测程序用时 ${elapsed}ms）`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }
