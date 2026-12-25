@@ -40,10 +40,20 @@ flowchart LR
 
 先装好 [Node.js](https://nodejs.org) 20 以上、[Git](https://git-scm.com)、Claude Code，再至少装一个员工：
 
-| | macOS / Linux | Windows（PowerShell） | 装完 |
-| --- | --- | --- | --- |
-| Gemini | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | `irm https://antigravity.google/cli/install.ps1 \| iex` | 运行一次 `agy`，登录 |
-| DeepSeek（要 Node 24.22.3 以上） | `npm install -g @deepseek-ai/dsh` | 同左 | 运行 `dsh web`，配好模型 |
+**Gemini**：装完运行一次 `agy`，登录。
+
+```bash
+# macOS / Linux
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+# Windows（PowerShell）
+irm https://antigravity.google/cli/install.ps1 | iex
+```
+
+**DeepSeek**：需要 Node 24.22.3 以上。装完运行 `dsh web`，配好模型。
+
+```bash
+npm install -g @deepseek-ai/dsh
+```
 
 然后装三个臭皮匠：
 
